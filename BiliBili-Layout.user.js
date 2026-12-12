@@ -1,0 +1,593 @@
+// ==UserScript==
+// @name         BiliBili Layout · 双栏播放页
+// @namespace    local.bilibili.layout
+// @version      1.0.0
+// @description  放大原生播放器，右栏切换简介、评论、推荐、弹幕和播放队列
+// @match        https://www.bilibili.com/video/*
+// @match        https://www.bilibili.com/list/*
+// @match        https://www.bilibili.com/medialist/play/*
+// @match        https://www.bilibili.com/watchlater/*
+// @run-at       document-idle
+// @noframes
+// @grant        GM_getValue
+// @grant        GM_setValue
+// ==/UserScript==
+
+(() => {
+  'use strict';
+  if (document.getElementById('bl-style')) return;
+  const style = document.createElement('style');
+  style.id = 'bl-style';
+  style.textContent = `
+#app:has(#mirror-vdcon[data-bl-layout]) { min-width:0 !important }
+#mirror-vdcon[data-bl-layout] {
+  --ink:var(--text1,#18191c); --muted:var(--text2,#61666d);
+  --paper:var(--bg1,#fff); --soft:var(--graph_bg_regular,#f5f5f5);
+  --line:var(--line_regular,#ddd); --accent:var(--brand_blue,#00aeec);
+  display:grid !important; grid-template-columns:minmax(0,1fr) var(--bl-side);
+  gap:var(--bl-gap); align-items:start; box-sizing:border-box;
+  width:var(--bl-width) !important; max-width:100% !important; min-width:0 !important;
+  padding:12px 0 !important; margin:0 auto !important;
+
+  & :is(.left-container,.playlist-container--left,.right-container,.right-container-inner,.playlist-container--right) {
+    position:relative !important; inset:auto !important; transform:none !important;
+    min-width:0 !important; width:100% !important; margin:0 !important; padding:0 !important;
+    max-width:none !important; box-sizing:border-box;
+  }
+  & [data-bl-left] {
+    display:grid; grid-template-columns:minmax(0,1fr) max-content;
+    align-items:center; align-content:start; height:auto !important;
+    container-type:inline-size;
+  }
+  & [data-bl-left] > * { grid-column:1/-1; min-width:0 }
+  & #playerWrap {
+    order:-5; position:relative; margin:0 !important;
+    width:100% !important; aspect-ratio:16/9; height:auto !important;
+    border-radius:14px; overflow:clip; background:#000;
+  }
+  & #bilibili-player, & #bilibili-player-placeholder {
+    position:absolute !important; inset:0 !important; width:100% !important;
+    height:100% !important; min-width:0 !important; margin:0 !important;
+  }
+  & .bpx-player-container[data-screen="normal"] .bpx-player-video-area { height:100% !important }
+  & .bl-dm-toggle {
+    color:white; background:none; border:1px solid currentColor; border-radius:5px;
+    cursor:pointer; font:600 13px/17px sans-serif; margin:0 8px; padding:0 3px;
+  }
+  & .bl-dm-toggle[aria-pressed=false] { opacity:.65; text-decoration:line-through }
+  & .video-info-container {
+    order:-4; height:auto !important; padding:0 !important; margin:7px 0 4px !important;
+  }
+  & :is(.video-info-title,.video-info-title-inner) { height:auto !important; margin:0 !important }
+  & .video-title {
+    font-size:clamp(17px,1.25vw,22px) !important; font-weight:700 !important;
+    line-height:1.4 !important; color:var(--ink); margin:0 !important;
+    overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-indent:0 !important;
+  }
+  & [data-bl-left] > .up-panel-container { grid-column:1; order:-3; height:auto !important; margin:0 }
+  & .up-info-container {
+    height:auto !important; padding:0 !important; margin:0 !important;
+    display:flex; align-items:center; gap:10px;
+  }
+  & .up-info--left { margin:0 !important; flex-shrink:0 }
+  & .up-info--right {
+    display:flex !important; align-items:center; flex:1; min-width:0;
+    gap:14px; overflow:visible; height:auto; margin:0 !important;
+  }
+  & .up-info__detail { min-width:0; height:auto !important; flex:0 1 auto }
+  & .up-detail, & .up-detail-top { width:auto !important; min-width:0; margin:0 !important }
+  & .up-name { color:var(--ink) !important; font-weight:600; max-width:100% !important; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+  & .up-description, & .send-msg { display:none !important }
+  & .bl-fans { color:var(--muted); font-size:12px; line-height:18px }
+  & .up-info__btn-panel, & .upinfo-btn-panel { margin:0 !important; width:auto !important; flex:none }
+  & .follow-btn {
+    width:auto !important; min-width:68px; padding:0 12px; border-radius:20px !important;
+    height:34px !important; margin:0 !important;
+  }
+  & .follow-btn.not-follow { color:var(--paper) !important; background:var(--ink) !important }
+  & .up-info--right:has(.bl-fans) .not-follow .follow-btn-inner { font-size:0 !important }
+  & .up-info--right:has(.bl-fans) .not-follow .follow-btn-inner::after { content:'关注'; font-size:14px }
+  & [data-bl-left] > .video-toolbar-container {
+    order:-2; grid-column:2; display:flex; align-items:center; width:auto !important;
+    height:auto !important; margin:0 !important; padding:0 !important; border:0 !important;
+  }
+  & :is(.video-toolbar-container,.video-toolbar-left-main,.video-toolbar-right) { gap:7px }
+  & :is(.video-toolbar-left,.video-toolbar-right,.video-toolbar-left-main,.toolbar-left-item-wrap) {
+    width:auto !important; margin:0 !important; height:auto !important; padding:0 !important;
+  }
+  & .video-toolbar-left-item, & .video-toolbar-right > .video-tool-more {
+    display:flex; align-items:center; justify-content:center;
+    width:auto !important; height:36px !important; min-width:36px; box-sizing:border-box;
+    margin:0 !important; padding:0 12px !important; background:var(--soft); border-radius:20px;
+    font-size:13px; cursor:pointer; white-space:nowrap;
+  }
+  & :is(.video-toolbar-left-item,.video-toolbar-right > .video-tool-more):hover {
+    background:color-mix(in srgb,var(--ink) 10%,var(--paper));
+  }
+  & .video-tool-more.video-toolbar-right-item { padding:0 !important }
+  & .video-toolbar-left-item > svg, & .video-share > svg {
+    width:23px !important; height:23px !important; flex:none;
+  }
+  /* 计数悬停时切换为“点击复制”，留出四个字的空间，图标与文字一起居中。 */
+  & .video-share { width:auto !important; min-width:83px; height:36px !important; justify-content:center }
+  & .video-share-info { display:grid; place-items:center; width:auto !important; height:20px !important }
+  & .video-share-info-text { position:static !important; grid-area:1/1; white-space:nowrap }
+  & .video-toolbar-item-text { font-size:13px; line-height:20px }
+  & .bl-meta {
+    order:-1; display:flex; align-items:center; gap:12px; padding:0 12px;
+    border-radius:12px; margin:5px 0 0; background:var(--soft); min-height:35px;
+    overflow:auto hidden; scrollbar-width:none;
+  }
+  & .bl-meta :is(.video-info-meta,.video-info-detail-list,.video-tag-container,.tag-panel) {
+    display:flex !important; align-items:center; border:0; flex:none; width:auto;
+    margin:0 !important; padding:0 !important; height:auto; flex-wrap:nowrap;
+    white-space:nowrap; max-height:none; overflow:visible;
+  }
+  & .bl-meta .tag { margin:0 8px 0 0; height:auto }
+  & .bl-meta .tag-link { background:none; line-height:24px; padding:0 3px; color:var(--muted) }
+  & .bl-meta .ordinary-tag a::before { content:'#' }
+  & [data-bl-side] {
+    height:var(--bl-height) !important; min-height:0 !important; display:flex !important;
+    flex-direction:column; align-items:stretch; color:var(--ink); pointer-events:auto !important;
+  }
+  & [data-bl-side] > :is(.video-pod,.action-list-container) {
+    order:-4; margin:0 0 10px !important; border-radius:13px; flex:none;
+    display:flex; flex-direction:column; min-height:0; box-sizing:border-box; height:auto !important;
+  }
+  & [data-bl-side] > .action-list-container { order:-6 }
+  & [data-bl-side] > [data-bl-open] { flex:1 1 0 !important; overflow:hidden }
+  & [data-bl-open] :is(.video-pod__body,.action-list-body,.action-list-body-bottom,.action-list) {
+    min-height:0; flex:1 1 0; height:auto !important; max-height:none !important;
+  }
+  & [data-bl-open] :is(.action-list-body,.action-list-body-bottom) { display:flex !important; flex-direction:column }
+  & [data-bl-open] .action-list { overflow-y:auto; overscroll-behavior:contain }
+  & [data-bl-open] .video-pod__body { overflow-y:auto; overscroll-behavior:contain }
+  & [data-bl-side] > .video-pod:not([data-bl-open]) :is(.video-pod__body,.header-bottom),
+  & [data-bl-side]:not([data-bl-parts]) > .action-list-container:not([data-bl-open]) .action-list-body,
+  & [data-bl-side]:not([data-bl-parts]) .multip-list-item-inner:has(.multip-list-item-active) :is(.multip-list,.expand-btn),
+  & [data-bl-side] .pod-expand-btn, & [data-bl-side] .list-expand-btn { display:none !important }
+  & .video-pod:not([data-bl-open]) .video-pod__header { height:auto !important; padding-block:14px }
+  & :is(.video-pod__header .header-top,.action-list-header) { flex:none; align-items:center; gap:5px }
+  & .bl-fold {
+    border:none; color:var(--muted); cursor:pointer; background:transparent;
+    width:30px; height:28px; flex:none; margin-left:auto; border-radius:12px;
+  }
+  & .bl-fold::after {
+    content:''; display:inline-block; width:8px; height:8px; transform:translateY(-2px) rotate(45deg);
+    border:solid currentColor; border-width:0 2px 2px 0;
+  }
+  & .bl-fold[aria-expanded=true]::after { transform:translateY(2px) rotate(225deg) }
+  & .bl-fold:hover { background:var(--line) }
+  & .bl-next {
+    margin:-6px 0 10px; color:var(--muted); font-size:13px; line-height:24px;
+    text-overflow:ellipsis; overflow:hidden; white-space:nowrap; padding-inline:12px; order:-5; flex:none;
+  }
+  & .bl-sublist {
+    display:flex; order:-3; flex:none; margin-bottom:10px; padding:9px 16px;
+    border-radius:12px; font-size:15px; font-weight:600; align-items:center; background:var(--soft);
+  }
+  & [data-bl-side][data-bl-parts] > .action-list-container { display:contents; }
+  & [data-bl-parts] .action-list-header { order:-6; flex:none; background:var(--soft); padding-inline:16px; border-radius:12px; margin-bottom:8px }
+  & [data-bl-parts] .action-list-body {
+    order:-2; display:block !important; height:auto !important; max-height:none !important; min-height:0; flex:1; overflow:auto;
+    overscroll-behavior:contain;
+    margin:0 0 10px; padding:0 10px; background:var(--soft); border-radius:12px;
+  }
+  & [data-bl-parts] .action-list-body :is(.action-list-body-top,.split-line,.loading,.action-list-item-wrap:not(:has(.multip-list-item-active)),.multip-list-item-inner > .main) { display:none !important }
+  & [data-bl-parts] .action-list-body :is(.action-list-body-bottom,.action-list,.action-list-inner,.multip-list) {
+    height:auto !important; max-height:none !important; overflow:visible; width:100%; margin:0;
+  }
+  & .bl-tabs {
+    display:flex; flex:none; background:var(--soft); border:1px solid var(--line);
+    border-radius:13px 13px 0 0; overflow:hidden;
+  }
+  & [data-bl-side]:has(> [data-bl-open]) .bl-tabs, & [data-bl-parts] .bl-tabs { border-radius:13px }
+  & .bl-tab {
+    font-family:inherit; font-size:14px; font-weight:500; height:46px; color:var(--muted);
+    cursor:pointer; flex:1; background:none; border:0; border-bottom:2px solid transparent;
+    white-space:nowrap; padding:0 3px;
+  }
+  & .bl-tab:hover { background:color-mix(in srgb,var(--ink) 5%,transparent) }
+  & .bl-tab[aria-selected=true] { color:var(--ink); font-weight:600; border-color:var(--accent); background:var(--paper) }
+  & .bl-tab:focus-visible { outline:2px solid var(--accent); outline-offset:-3px }
+  & .bl-panel {
+    overflow:auto; overscroll-behavior:contain; flex:1; min-height:0; padding:14px;
+    background:var(--paper); border:1px solid var(--line); border-top:none; border-radius:0 0 13px 13px;
+    scrollbar-width:thin; overflow-wrap:anywhere;
+  }
+  & .bl-panel[hidden], & .bl-next[hidden], & .bl-sublist[hidden] { display:none !important }
+  & .bl-panel :is(.video-desc-container,.basic-desc-info,#danmukuBox,.rcmd-tab,.recommend-list-container,.recommend-list-v1) {
+    width:100% !important; min-width:0 !important; margin:0 !important; padding:0 !important; box-sizing:border-box;
+  }
+  & .bl-panel .basic-desc-info { height:auto !important; max-height:none !important; overflow:visible; line-height:1.65; display:block; white-space:pre-wrap }
+  & .video-desc-container > .toggle-btn { display:none }
+  & .bl-panel .desc-info-text { font-size:15px; overflow-wrap:anywhere; word-break:break-word }
+  & [data-bl-left] > #commentapp {
+    display:none; position:absolute !important; inset:var(--bl-comments-top) auto auto var(--bl-comments-left);
+    width:var(--bl-comments-width) !important; height:var(--bl-comments-height) !important;
+    min-height:0; margin:0 !important; padding:14px; box-sizing:border-box;
+    overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  }
+  &[data-bl-comments] [data-bl-left] > #commentapp { display:block }
+  & .fixed-sidenav-storage { right:0 !important; bottom:4px !important; top:auto !important }
+  & #bl-panel-dm { display:flex; flex-direction:column; overflow:hidden }
+  & #bl-panel-dm #danmukuBox { overflow:auto; overscroll-behavior:contain; flex:1; z-index:0 !important }
+  & .bl-send-slot { flex:none; height:72px }
+  & .bpx-player-sending-area {
+    display:none !important; position:fixed !important; z-index:10; height:auto !important;
+    inset:var(--bl-y) auto auto var(--bl-x) !important; width:var(--bl-send-width) !important;
+  }
+  &:is([data-bl-show-send],[data-bl-comments]) [data-bl-left] { z-index:3 !important }
+  &[data-bl-show-send] .bpx-player-sending-area { display:block !important }
+  & .bpx-player-sending-area .bpx-player-dm-setting-wrap {
+    inset:90% auto auto -41px !important; margin:0 !important;
+    transform:none !important; max-width:calc(100vw - 50px);
+  }
+  & .bpx-player-sending-area .bpx-player-dm-setting-box { top:0 !important; bottom:auto !important }
+  & .bpx-player-sending-bar { padding:0; width:100%; height:auto; flex-direction:column; align-items:start; gap:8px }
+  & .bpx-player-dm-root { width:100%; min-width:0; flex:none; margin:0 }
+  & .bpx-player-sending-area :is(.bpx-player-video-inputbar,.bpx-player-video-inputbar-wrap,.bpx-player-dm-wrap) { min-width:0; flex:1 }
+  & .bpx-player-sending-area .bpx-player-dm-hint { display:none }
+  & .bpx-player-sending-area .bpx-player-dm-btn-send { width:46px; flex:none }
+}
+body:has([data-bl-layout]) .video-tool-more-dropdown > :is(.video-note,.video-complaint,.new-charge-btn) {
+  display:flex; align-items:center; justify-content:flex-start; gap:6px;
+  width:100% !important; height:40px !important; margin:0 !important; padding:0 14px;
+  box-sizing:border-box; color:var(--text1,#18191c); border:none; background:none; cursor:pointer;
+}
+body:has([data-bl-layout]) .video-tool-more-dropdown {
+  display:flex; flex-direction:column;
+  & > .video-watchlater { order:99; width:100%; box-sizing:border-box; border-top:1px solid var(--line_regular,#ddd) }
+  & > :hover { background:var(--graph_bg_regular,#eee) }
+  & > .dropdown-item { justify-content:flex-start; padding-inline:14px !important }
+  & :is(.charge-btn-icon,.charge-btn-icon img) { width:20px !important; height:20px !important }
+  &:has(.video-note-fake) .video-note .video-note-inner { display:none }
+  &:has(.video-note-fake) .video-note { display:contents }
+}
+@container (max-width: 900px) {
+  #mirror-vdcon[data-bl-layout] .video-toolbar-left-item { padding:0 7px !important }
+  #mirror-vdcon[data-bl-layout] .up-info--right { gap:5px }
+}
+@container (max-width: 740px) {
+  #mirror-vdcon[data-bl-layout] [data-bl-left] > :is(.up-panel-container,.video-toolbar-container) { grid-column:1/-1; margin-block:3px !important }
+  #mirror-vdcon[data-bl-layout] .video-toolbar-container { justify-content:flex-start; flex-wrap:wrap }
+}
+@container (max-width: 510px) {
+  #mirror-vdcon[data-bl-layout] .video-toolbar-left-item .video-toolbar-item-text { display:none }
+  #mirror-vdcon[data-bl-layout] .video-share { min-width:0 }
+}
+@media (max-width: 1040px) {
+  #mirror-vdcon[data-bl-layout] { grid-template-columns:minmax(0,1fr) }
+  #mirror-vdcon[data-bl-layout] [data-bl-side] { height:max(480px,75dvh) !important }
+}
+`;
+  document.head.append(style);
+
+  const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
+  const read = () => {
+    try { return typeof GM_getValue === 'function' ? GM_getValue('tab') : localStorage.getItem('bl.tab'); }
+    catch { return null; }
+  };
+  let tab = read();
+  if (!Object.hasOwn(labels, tab)) tab = 'info';
+  function remember(name) {
+    tab = name;
+    if (typeof GM_setValue === 'function') GM_setValue('tab', name);
+    else {
+      try { localStorage.setItem('bl.tab', name); } catch { /* 隐私模式下仅记住本页选择 */ }
+    }
+  }
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+  }
+  function place(parent, node, before = null) {
+    // 支持 moveBefore 的浏览器可以保留评论等自定义元素的连接状态。
+    if (parent.moveBefore && node.isConnected && parent.isConnected) parent.moveBefore(node, before);
+    else parent.insertBefore(node, before);
+  }
+
+  function mount(root, left, side, player) {
+    const find = selector => root.querySelector(selector);
+    const moves = new Map();
+    const owned = [];
+    const events = new AbortController();
+    const on = (el, type, callback) => el.addEventListener(type, callback, {signal:events.signal});
+    function add(parent, className, text = '', tag = 'div') {
+      const el = document.createElement(tag);
+      el.className = className;
+      el.textContent = text;
+      if (tag === 'button') el.type = 'button';
+      parent.append(el);
+      owned.push(el);
+      return el;
+    }
+    // 保留原位置，离开普通模式时按相反顺序还原。播放器本身始终留在原处。
+    function move(el, parent, before = null) {
+      if (!el || !parent || el.parentNode === parent) return;
+      if (!moves.has(el)) {
+        const anchor = document.createComment('bl');
+        el.before(anchor);
+        moves.set(el, anchor);
+      }
+      place(parent, el, before);
+    }
+    root.setAttribute('data-bl-layout','');
+    left.setAttribute('data-bl-left','');
+    side.setAttribute('data-bl-side','');
+    const meta = add(left, 'bl-meta');
+    const next = add(side, 'bl-next');
+    const sub = add(side, 'bl-sublist');
+    const subTitle = add(sub, 'bl-subtitle');
+    const tabs = add(side, 'bl-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', '视频详情');
+    const panels = {}, buttons = {};
+    let open = '', queue, pod, parts, initialized = false, currentVideo = '';
+    function render() {
+      for (const key of Object.keys(labels)) {
+        const active = !open && key === tab;
+        panels[key].hidden = !active;
+        buttons[key].setAttribute('aria-selected', String(active));
+        buttons[key].tabIndex = key === tab ? 0 : -1;
+      }
+      for (const [key, el] of [['queue',queue],['pod',pod],['parts',sub]]) {
+        if (!el) continue;
+        if (el !== sub) el.toggleAttribute('data-bl-open', open === key);
+        el.querySelector('.bl-fold')?.setAttribute('aria-expanded', String(open === key));
+      }
+      side.toggleAttribute('data-bl-parts', open === 'parts');
+      sub.hidden = !parts;
+      next.hidden = !queue || !!open || !next.textContent;
+      alignWidgets();
+    }
+    function select(key) {
+      remember(key);
+      open = '';
+      render();
+      syncDanmaku();
+    }
+    for (const [key,label] of Object.entries(labels)) {
+      const btn = buttons[key] = add(tabs, 'bl-tab', label, 'button');
+      const panel = panels[key] = add(side, 'bl-panel');
+      btn.id = 'bl-tab-' + key;
+      panel.id = 'bl-panel-' + key;
+      btn.setAttribute('role','tab');
+      panel.setAttribute('role','tabpanel');
+      panel.setAttribute('aria-labelledby',btn.id);
+      btn.setAttribute('aria-controls',panel.id);
+      on(btn,'click', () => select(key));
+      on(btn,'keydown', e => {
+        if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        const keys = Object.keys(labels);
+        const dest = keys.at((keys.indexOf(key) + (e.key === 'ArrowLeft' ? -1 : 1)) % keys.length);
+        select(dest);
+        buttons[dest].focus();
+      });
+    }
+    // 评论组件断开连接会清除内部观察器，播放器也要异步查找发送栏。
+    // 这两个组件只调整显示位置，始终保留原始父节点。
+    const slot = add(panels.dm,'bl-send-slot');
+    panels.comments.setAttribute('aria-owns','commentapp');
+    function alignWidgets() {
+      root.toggleAttribute('data-bl-comments', !panels.comments.hidden);
+      if (!panels.comments.hidden) {
+        const area = panels.comments.getBoundingClientRect();
+        const origin = left.getBoundingClientRect();
+        root.style.setProperty('--bl-comments-left',area.left - origin.left + 1 + 'px');
+        root.style.setProperty('--bl-comments-top',area.top - origin.top + 'px');
+        root.style.setProperty('--bl-comments-width',area.width - 2 + 'px');
+        root.style.setProperty('--bl-comments-height',area.height - 1 + 'px');
+      }
+      alignSendingBar();
+    }
+    function alignSendingBar() {
+      root.toggleAttribute('data-bl-show-send', !panels.dm.hidden);
+      if (panels.dm.hidden) return;
+      const {left,top,width} = slot.getBoundingClientRect();
+      root.style.setProperty('--bl-x',left + 'px');
+      root.style.setProperty('--bl-y',top + 'px');
+      root.style.setProperty('--bl-send-width',width + 'px');
+    }
+    const geometry = new ResizeObserver(alignWidgets);
+    geometry.observe(slot);
+    geometry.observe(left);
+    geometry.observe(panels.comments);
+    on(window,'scroll',alignSendingBar);
+
+    function foldButton(header, key, label) {
+      if (!header || header.querySelector('.bl-fold')) return;
+      const btn = add(header,'bl-fold','','button');
+      btn.setAttribute('aria-label','展开或收起' + label);
+      on(btn,'click', e => {
+        e.stopPropagation();
+        open = open === key ? '' : key;
+        render();
+        if (open) {
+          const active = side.querySelector('[data-bl-open] .video-pod__item.active, .siglep-active, .multip-list-item-active');
+          if (active) active.scrollIntoView({block:'nearest', container:'nearest'});
+        }
+      });
+    }
+    function syncQueues(changed) {
+      const oldQueue = queue, oldPod = pod;
+      queue = find('.action-list-container');
+      pod = find('.video-pod');
+      move(pod, side);
+      const active = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
+      parts = active?.closest('.multip-list');
+      if (parts) {
+        const items = [...parts.querySelectorAll('.multip-list-item')];
+        setText(subTitle, '视频选集（' + (items.indexOf(active) + 1) + '/' + items.length + '）');
+        foldButton(sub, 'parts', '视频选集');
+      }
+      const row = active?.closest('.action-list-item-wrap');
+      const nextTitle = row?.nextElementSibling?.querySelector('.main .title');
+      setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
+      foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
+      foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
+      if (!initialized || (queue && queue !== oldQueue) || (pod && pod !== oldPod && !queue) || changed) {
+        open = queue ? 'queue' : pod ? 'pod' : '';
+      }
+      if ((open === 'queue' && !queue) || (open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
+      initialized = true;
+      render();
+    }
+
+    function syncToolbar() {
+      const toolbar = find('.video-toolbar-container');
+      const right = toolbar?.querySelector('.video-toolbar-right');
+      const icon = right?.querySelector('.video-tool-more-icon');
+      const menu = (document.getElementById(icon?.getAttribute('aria-describedby')) ||
+        right?.querySelector('.video-tool-more-popover'))?.querySelector('.video-tool-more-dropdown');
+      if (menu) {
+        move(right.querySelector(':scope > .video-watchlater'), menu);
+        const watch = menu.querySelector(':scope > .video-watchlater');
+        for (const selector of ['.video-toolbar-right > .video-note','.video-toolbar-right > .video-complaint','.up-panel-container .new-charge-btn.charge-btn-loaded']) {
+          move(find(selector), menu, watch);
+        }
+      }
+      const detail = find('.up-info__detail');
+      const count = find('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
+      if (!count) detail?.querySelector('.bl-fans')?.remove();
+      if (detail && count) setText(detail.querySelector('.bl-fans') || add(detail,'bl-fans'),count + ' 粉丝');
+    }
+    let expandedList;
+    function syncDanmaku() {
+      const header = panels.dm.querySelector('.bui-collapse-header');
+      if (!panels.dm.hidden && header && expandedList !== header) {
+        expandedList = header;
+        if (header.closest('.bui-collapse-wrap-folded')) header.click();
+      }
+      const native = player.querySelector('.bpx-player-dm-switch input');
+      const controls = player.querySelector('.bpx-player-control-bottom-left');
+      if (!native || !controls) return;
+      let toggle = controls.querySelector('.bl-dm-toggle');
+      if (!toggle) {
+        toggle = add(controls,'bl-dm-toggle','弹','button');
+        toggle.title = '开关弹幕';
+        toggle.setAttribute('aria-label',toggle.title);
+        on(toggle,'click', e => {
+          e.stopPropagation();
+          player.querySelector('.bpx-player-dm-switch input')?.click();
+          schedule();
+        });
+      }
+      toggle.setAttribute('aria-pressed',String(native.checked));
+    }
+    function resize() {
+      const w = document.documentElement.clientWidth;
+      const h = innerHeight - Math.max(0,root.getBoundingClientRect().top + scrollY) - 24;
+      const gap = Math.round(Math.min(22, w * .011));
+      const available = w - Math.max(20, Math.round(w * .022));
+      // 参考截图的画面与右栏宽度为 1761 : 676。窗口偏矮时同步缩小两栏。
+      const reserve = 99 + Math.min(31, Math.max(24, w * .0175));
+      const video = Math.floor(Math.min(w * .695, available - gap - 320, Math.max(740,(h - reserve) * 16 / 9)));
+      const sidebar = Math.max(320, Math.round(video * 676 / 1761));
+      root.style.setProperty('--bl-width', (w <= 1040 ? available : video + gap + sidebar) + 'px');
+      root.style.setProperty('--bl-gap', gap + 'px');
+      root.style.setProperty('--bl-side', sidebar + 'px');
+      root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
+      alignWidgets();
+    }
+    function syncCount() {
+      const count = find('bili-comments')?.shadowRoot?.querySelector('bili-comments-header-renderer')
+        ?.shadowRoot?.querySelector('#count')?.textContent.trim();
+      const n = Number(count);
+      setText(buttons.comments, count ? '评论 ' + (n >= 10000 ? (n / 10000).toFixed(1) + '万' : count) : '评论');
+    }
+    function sync() {
+      const videoId = location.pathname + ':' + (new URLSearchParams(location.search).get('bvid') || '');
+      const changed = currentVideo !== videoId;
+      currentVideo = videoId;
+      if (changed) {
+        Object.values(panels).forEach(p => p.scrollTop = 0);
+        find('#commentapp')?.scrollTo(0,0);
+      }
+      move(find('.up-panel-container'),left);
+      move(find('.video-info-meta'),meta,meta.firstChild);
+      move(find('.video-tag-container'),meta);
+      move(find('.video-desc-container'),panels.info,panels.info.firstChild);
+      move(find('#bgm-entry'),panels.info);
+      move(find('.video-resource-list'),panels.info);
+      move(find('#danmukuBox'),panels.dm);
+      move(find('.rcmd-tab,.recommend-list-container'),panels.videos);
+      move(find('.video-pod-above-modules'),panels.videos);
+      syncToolbar();
+      syncQueues(changed);
+      syncDanmaku();
+      syncCount();
+    }
+    on(window,'resize',resize);
+    on(player,'change',schedule);
+    resize();
+    return {
+      root, player, left, side, sync, syncCount,
+      destroy() {
+        events.abort();
+        geometry.disconnect();
+        for (const [el,anchor] of [...moves].reverse()) {
+          if (anchor.parentNode && el.isConnected) place(anchor.parentNode,el,anchor);
+          anchor.remove();
+        }
+        for (const el of owned.reverse()) el.remove();
+        queue?.removeAttribute('data-bl-open');
+        pod?.removeAttribute('data-bl-open');
+        side.removeAttribute('data-bl-side');
+        side.removeAttribute('data-bl-parts');
+        left.removeAttribute('data-bl-left');
+        root.removeAttribute('data-bl-layout');
+        root.removeAttribute('data-bl-show-send');
+        root.removeAttribute('data-bl-comments');
+        for (const key of ['width','side','gap','height','x','y','send-width',
+          'comments-top','comments-left','comments-width','comments-height']) root.style.removeProperty('--bl-' + key);
+      }
+    };
+  }
+
+  let layout, frame;
+  function update() {
+    frame = 0;
+    const root = document.querySelector('#mirror-vdcon');
+    const player = root?.querySelector('#playerWrap .bpx-player-container');
+    const left = root?.querySelector('.left-container,.playlist-container--left');
+    const side = root?.querySelector('.right-container-inner,.playlist-container--right');
+    const supported = /^\/(?:video\/(?:BV|av)|list\/|watchlater\/|medialist\/play\/)/i.test(location.pathname)
+      && left && side && player?.dataset.screen === 'normal' && !document.fullscreenElement
+      && root.querySelector('.video-info-container');
+    if (layout && (!supported || layout.root !== root || layout.player !== player || layout.side !== side || layout.left !== left)) {
+      layout.destroy();
+      layout = null;
+    }
+    if (!supported) return;
+    // SSR 首屏也有播放器。等站点完成组件挂载，再重排节点，避免破坏 Vue 水合。
+    if (!layout && (root.closest('[data-server-rendered]') ||
+      !root.querySelector('.video-tool-more-icon[aria-describedby],bili-comments') ||
+      root.querySelector('.upinfo-btn-panel > .follow-btn:empty'))) return;
+    layout ??= mount(root,left,side,player);
+    layout.sync();
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(update);
+  }
+  // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时。
+  const observer = new MutationObserver(records => {
+    if (records.some(r => r.type === 'attributes' ||
+      (r.target.nodeType === 1 && !r.target.closest('.bpx-player-video-area,.bpx-player-auxiliary,.bpx-player-tooltip-area') &&
+        [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1)))) schedule();
+  });
+  observer.observe(document.body,{subtree:true,childList:true,attributes:true,
+    attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
+  document.addEventListener('fullscreenchange',schedule);
+  window.addEventListener('popstate',schedule);
+  // 评论计数位于两层 Shadow DOM 内，换集也可能只更新文字。
+  let lastURL = location.href;
+  setInterval(() => {
+    if (document.hidden) return;
+    if (lastURL !== location.href) {
+      lastURL = location.href;
+      schedule();
+    } else layout?.syncCount();
+  }, 1500);
+  schedule();
+})();
