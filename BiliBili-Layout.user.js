@@ -204,12 +204,15 @@
   & .video-desc-container > .toggle-btn { display:none }
   & .bl-panel .desc-info-text { font-size:15px; overflow-wrap:anywhere; word-break:break-word }
   & [data-bl-left] > #commentapp {
-    display:none; position:absolute !important; inset:var(--bl-comments-top) auto auto var(--bl-comments-left);
+    /* 原生滚动判断会减去 commentapp.offsetTop，保持它为 0，避免滚回顶部仍判定输入框不可见。 */
+    display:none; position:absolute !important; inset:0 auto auto var(--bl-comments-left);
+    translate:0 var(--bl-comments-top);
     width:var(--bl-comments-width) !important; height:var(--bl-comments-height) !important;
     min-height:0; margin:0 !important; padding:14px; box-sizing:border-box;
     overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
   }
   &[data-bl-comments] [data-bl-left] > #commentapp { display:block }
+  & [data-bl-left] > .bili-comments-bottom-fixed-wrapper { display:none !important }
   & .fixed-sidenav-storage { right:0 !important; bottom:4px !important; top:auto !important }
   & #bl-panel-dm { display:flex; flex-direction:column; overflow:hidden }
   & #bl-panel-dm #danmukuBox { overflow:auto; overscroll-behavior:contain; flex:1; z-index:0 !important }
@@ -263,6 +266,28 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
 }
 `;
   document.head.append(style);
+
+  // 播单的浮框留在评论头部的 Shadow DOM 中，覆盖原占位区，随列表一起滚动。
+  const commentStyle = new CSSStyleSheet();
+  commentStyle.replaceSync(`
+:host-context(.playlist-container--left[data-bl-left]):host(bili-comments-header-renderer) {
+  display:block; position:relative;
+  & .bili-comments-bottom-fixed-wrapper {
+    position:absolute !important; left:0 !important; width:100% !important;
+    & > div { padding:0 !important; border:none !important }
+  }
+}
+:host-context([data-bl-comments]):host(bili-comment-action-buttons-renderer) {
+  flex-wrap:wrap; column-gap:10px;
+  & #pubdate { flex-basis:100%; word-break:keep-all; overflow-wrap:normal; text-wrap:balance }
+  & :is(#like,#dislike,#reply) { margin-left:0; white-space:nowrap }
+  & #more { margin-right:0 }
+}
+`);
+  function styleComment(el) {
+    const sheets = el?.shadowRoot?.adoptedStyleSheets;
+    if (sheets && !sheets.includes(commentStyle)) sheets.push(commentStyle);
+  }
 
   const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
   const read = () => {
@@ -345,6 +370,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       remember(key);
       open = '';
       render();
+      if (key === 'comments') syncComments();
       syncDanmaku();
     }
     for (const [key,label] of Object.entries(labels)) {
@@ -372,6 +398,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     const slot = add(panels.dm,'bl-send-slot');
     panels.comments.setAttribute('aria-owns','commentapp');
     function alignWidgets() {
+      const opening = !root.hasAttribute('data-bl-comments');
       root.toggleAttribute('data-bl-comments', !panels.comments.hidden);
       if (!panels.comments.hidden) {
         const area = panels.comments.getBoundingClientRect();
@@ -380,6 +407,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         root.style.setProperty('--bl-comments-top',area.top - origin.top + 'px');
         root.style.setProperty('--bl-comments-width',area.width - 2 + 'px');
         root.style.setProperty('--bl-comments-height',area.height - 1 + 'px');
+        // 模式切换可能归零滚动位置却不触发 scroll，让原生监听器重新判断是否收回浮框。
+        if (opening && left.querySelector(':scope > .bili-comments-bottom-fixed-wrapper')) {
+          find('#commentapp')?.dispatchEvent(new Event('scroll'));
+        }
       }
       alignSendingBar();
     }
@@ -477,11 +508,23 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
       alignWidgets();
     }
-    function syncCount() {
-      const count = find('bili-comments')?.shadowRoot?.querySelector('bili-comments-header-renderer')
-        ?.shadowRoot?.querySelector('#count')?.textContent.trim();
+    function syncComments() {
+      const comments = find('#commentapp bili-comments')?.shadowRoot;
+      const header = comments?.querySelector('bili-comments-header-renderer');
+      const count = header?.shadowRoot?.querySelector('#count')?.textContent.trim();
       const n = Number(count);
       setText(buttons.comments, count ? '评论 ' + (n >= 10000 ? (n / 10000).toFixed(1) + '万' : count) : '评论');
+      if (!comments || panels.comments.hidden) return;
+      styleComment(header);
+      for (const thread of comments.querySelectorAll('bili-comment-thread-renderer')) {
+        const body = thread.shadowRoot;
+        const main = body?.querySelector('bili-comment-renderer');
+        const replies = body?.querySelector('bili-comment-replies-renderer')?.shadowRoot;
+        styleComment(main?.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
+        for (const reply of replies?.querySelectorAll('bili-comment-reply-renderer') || []) {
+          styleComment(reply.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
+        }
+      }
     }
     function sync() {
       const videoId = location.pathname + ':' + (new URLSearchParams(location.search).get('bvid') || '');
@@ -515,12 +558,12 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       syncToolbar();
       syncQueues(changed);
       syncDanmaku();
-      syncCount();
+      syncComments();
     }
     on(window,'resize',resize);
     resize();
     return {
-      root, player, left, side, sync, syncCount,
+      root, player, left, side, sync, syncComments,
       destroy() {
         events.abort();
         geometry.disconnect();
@@ -578,14 +621,14 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
-  // 评论计数位于两层 Shadow DOM 内，换集也可能只更新文字。
+  // 评论计数与后续加载的回复位于多层 Shadow DOM 内，页面观察器收不到这些变化。
   let lastURL = location.href;
   setInterval(() => {
     if (document.hidden) return;
     if (lastURL !== location.href) {
       lastURL = location.href;
       schedule();
-    } else layout?.syncCount();
+    } else layout?.syncComments();
   }, 1500);
   schedule();
 })();
