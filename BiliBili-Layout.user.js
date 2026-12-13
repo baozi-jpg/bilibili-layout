@@ -50,11 +50,6 @@
     height:100% !important; min-width:0 !important; margin:0 !important;
   }
   & .bpx-player-container[data-screen="normal"] .bpx-player-video-area { height:100% !important }
-  & .bl-dm-toggle {
-    color:white; background:none; border:1px solid currentColor; border-radius:5px;
-    cursor:pointer; font:600 13px/17px sans-serif; margin:0 8px; padding:0 3px;
-  }
-  & .bl-dm-toggle[aria-pressed=false] { opacity:.65; text-decoration:line-through }
   & .video-info-container {
     order:-4; height:auto !important; padding:0 !important; margin:7px 0 4px !important;
   }
@@ -114,18 +109,24 @@
   & .video-share-info-text { position:static !important; grid-area:1/1; white-space:nowrap }
   & .video-toolbar-item-text { font-size:13px; line-height:20px }
   & .bl-meta {
-    order:-1; display:flex; align-items:center; gap:12px; padding:0 12px;
+    order:-1; display:flex; align-items:center; flex-wrap:wrap; padding:0 12px;
     border-radius:12px; margin:5px 0 0; background:var(--soft); min-height:35px;
-    overflow:auto hidden; scrollbar-width:none;
+    font-size:13px; color:var(--text3,#9499a0);
   }
-  & .bl-meta :is(.video-info-meta,.video-info-detail-list,.video-tag-container,.tag-panel) {
-    display:flex !important; align-items:center; border:0; flex:none; width:auto;
-    margin:0 !important; padding:0 !important; height:auto; flex-wrap:nowrap;
-    white-space:nowrap; max-height:none; overflow:visible;
+  & .bl-extras :is(.video-info-meta,.video-info-detail-list,.video-tag-container,.tag-panel) {
+    margin:0; padding:0; border:0; height:auto; max-height:none; overflow:visible;
+    flex-wrap:wrap; row-gap:8px;
   }
-  & .bl-meta .tag { margin:0 8px 0 0; height:auto }
-  & .bl-meta .tag-link { background:none; line-height:24px; padding:0 3px; color:var(--muted) }
-  & .bl-meta .ordinary-tag a::before { content:'#' }
+  & .bl-extras .video-info-meta:has(.video-info-detail-list > *) { margin-top:12px }
+  & .bl-extras .tag-panel { display:flex; gap:8px; margin-top:12px }
+  & .bl-extras .tag { margin:0; height:auto; max-width:100% }
+  & .bl-extras .not-btn-tag { display:block !important }
+  & .bl-extras .tag:has(.show-more-btn), & .bl-extras .video-info-meta > .show-more { display:none !important }
+  & .bl-extras :is(.tag-link,.tag-txt) {
+    max-width:100%; box-sizing:border-box; white-space:normal; height:auto; overflow-wrap:anywhere;
+  }
+  & .bl-extras .activity-m-v1 .left { min-height:100px; height:auto }
+  & .bl-extras .activity-m-v1 :is(.l-inside,.hinter-msg,.onlytip) { white-space:normal; height:auto }
   & [data-bl-side] {
     height:var(--bl-height) !important; min-height:0 !important; display:flex !important;
     flex-direction:column; align-items:stretch; color:var(--ink); pointer-events:auto !important;
@@ -314,7 +315,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     root.setAttribute('data-bl-layout','');
     left.setAttribute('data-bl-left','');
     side.setAttribute('data-bl-side','');
-    const meta = add(left, 'bl-meta');
+    const meta = add(left, 'bl-meta video-info-detail-list');
     const next = add(side, 'bl-next');
     const sub = add(side, 'bl-sublist');
     const subTitle = add(sub, 'bl-subtitle');
@@ -365,6 +366,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         buttons[dest].focus();
       });
     }
+    const extras = add(panels.info,'bl-extras');
     // 评论组件断开连接会清除内部观察器，播放器也要异步查找发送栏。
     // 这两个组件只调整显示位置，始终保留原始父节点。
     const slot = add(panels.dm,'bl-send-slot');
@@ -459,21 +461,6 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         expandedList = header;
         if (header.closest('.bui-collapse-wrap-folded')) header.click();
       }
-      const native = player.querySelector('.bpx-player-dm-switch input');
-      const controls = player.querySelector('.bpx-player-control-bottom-left');
-      if (!native || !controls) return;
-      let toggle = controls.querySelector('.bl-dm-toggle');
-      if (!toggle) {
-        toggle = add(controls,'bl-dm-toggle','弹','button');
-        toggle.title = '开关弹幕';
-        toggle.setAttribute('aria-label',toggle.title);
-        on(toggle,'click', e => {
-          e.stopPropagation();
-          player.querySelector('.bpx-player-dm-switch input')?.click();
-          schedule();
-        });
-      }
-      toggle.setAttribute('aria-pressed',String(native.checked));
     }
     function resize() {
       const w = document.documentElement.clientWidth;
@@ -505,11 +492,23 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         find('#commentapp')?.scrollTo(0,0);
       }
       move(find('.up-panel-container'),left);
-      move(find('.video-info-meta'),meta,meta.firstChild);
-      move(find('.video-tag-container'),meta);
       move(find('.video-desc-container'),panels.info,panels.info.firstChild);
-      move(find('#bgm-entry'),panels.info);
-      move(find('.video-resource-list'),panels.info);
+      // 换集时若站点替换整个信息列表，旧项的占位节点也会离开文档。
+      for (const item of [...meta.children]) {
+        const anchor = moves.get(item);
+        if (anchor && !anchor.isConnected) {
+          item.remove();
+          moves.delete(item);
+        }
+      }
+      // 只取出灰条三项，榜单、版权等可变内容留在原生组件内，独立于简介正文。
+      move(find('.video-info-meta'),extras);
+      for (const item of extras.querySelectorAll('.video-info-detail-list > :is(.view,.dm,.pubdate-ip)')) {
+        move(item,meta);
+      }
+      move(find('.video-tag-container'),extras);
+      move(find('#bgm-entry'),extras);
+      move(find('.video-resource-list'),extras);
       move(find('#danmukuBox'),panels.dm);
       move(find('.rcmd-tab,.recommend-list-container'),panels.videos);
       move(find('.video-pod-above-modules'),panels.videos);
@@ -519,7 +518,6 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       syncCount();
     }
     on(window,'resize',resize);
-    on(player,'change',schedule);
     resize();
     return {
       root, player, left, side, sync, syncCount,
