@@ -9,8 +9,7 @@
 // @match        https://www.bilibili.com/watchlater/*
 // @run-at       document-idle
 // @noframes
-// @grant        GM_getValue
-// @grant        GM_setValue
+// @grant        none
 // ==/UserScript==
 
 (() => {
@@ -136,13 +135,17 @@
     display:flex; flex-direction:column; min-height:0; box-sizing:border-box; height:auto !important;
   }
   & [data-bl-side] > .action-list-container { order:-6 }
-  & [data-bl-side] > [data-bl-open] { flex:1 1 0 !important; overflow:hidden }
-  & [data-bl-open] :is(.video-pod__body,.action-list-body,.action-list-body-bottom,.action-list) {
+  & [data-bl-side] > .action-list-container[data-bl-open] { flex:1 1 0 !important; overflow:hidden }
+  & [data-bl-side] > .video-pod[data-bl-open] { max-height:50% !important; overflow:hidden }
+  & [data-bl-open] :is(.action-list-body,.action-list-body-bottom,.action-list) {
     min-height:0; flex:1 1 0; height:auto !important; max-height:none !important;
   }
   & [data-bl-open] :is(.action-list-body,.action-list-body-bottom) { display:flex !important; flex-direction:column }
   & [data-bl-open] .action-list { overflow-y:auto; overscroll-behavior:contain }
-  & [data-bl-open] .video-pod__body { overflow-y:auto; overscroll-behavior:contain }
+  & [data-bl-open] .video-pod__body {
+    flex:0 1 auto; min-height:0; height:auto !important; max-height:none !important;
+    overflow-y:auto; overscroll-behavior:contain;
+  }
   & [data-bl-side] > .video-pod:not([data-bl-open]) :is(.video-pod__body,.header-bottom),
   & [data-bl-side]:not([data-bl-parts]) > .action-list-container:not([data-bl-open]) .action-list-body,
   & [data-bl-side]:not([data-bl-parts]) .multip-list-item-inner:has(.multip-list-item-active) :is(.multip-list,.expand-btn),
@@ -170,9 +173,10 @@
   & [data-bl-side][data-bl-parts] > .action-list-container { display:contents; }
   & [data-bl-parts] .action-list-header { order:-6; flex:none; background:var(--soft); padding-inline:16px; border-radius:12px; margin-bottom:8px }
   & [data-bl-parts] .action-list-body {
-    order:-2; display:block !important; height:auto !important; max-height:none !important; min-height:0; flex:1; overflow:auto;
-    overscroll-behavior:contain;
-    margin:0 0 10px; padding:0 10px; background:var(--soft); border-radius:12px;
+    /* 播单内的分 P 标题单独占 46px，另留 10px 间距。 */
+    order:-2; display:block !important; height:auto !important; max-height:calc(50% - 56px) !important;
+    box-sizing:border-box; min-height:0; flex:none; overflow:auto; overscroll-behavior:contain;
+    margin:0 0 10px !important; padding:0 10px; background:var(--soft); border-radius:12px;
   }
   & [data-bl-parts] .action-list-body :is(.action-list-body-top,.split-line,.loading,.action-list-item-wrap:not(:has(.multip-list-item-active)),.multip-list-item-inner > .main) { display:none !important }
   & [data-bl-parts] .action-list-body :is(.action-list-body-bottom,.action-list,.action-list-inner,.multip-list) {
@@ -182,7 +186,7 @@
     display:flex; flex:none; background:var(--soft); border:1px solid var(--line);
     border-radius:13px 13px 0 0; overflow:hidden;
   }
-  & [data-bl-side]:has(> [data-bl-open]) .bl-tabs, & [data-bl-parts] .bl-tabs { border-radius:13px }
+  & [data-bl-side]:has(> .action-list-container[data-bl-open]) .bl-tabs { border-radius:13px }
   & .bl-tab {
     font-family:inherit; font-size:14px; font-weight:500; height:46px; color:var(--muted);
     cursor:pointer; flex:1; background:none; border:0; border-bottom:2px solid transparent;
@@ -290,18 +294,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
 
   const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
-  const read = () => {
-    try { return typeof GM_getValue === 'function' ? GM_getValue('tab') : localStorage.getItem('bl.tab'); }
-    catch { return null; }
-  };
-  let tab = read();
-  if (!Object.hasOwn(labels, tab)) tab = 'info';
-  function remember(name) {
-    tab = name;
-    if (typeof GM_setValue === 'function') GM_setValue('tab', name);
-    else {
-      try { localStorage.setItem('bl.tab', name); } catch { /* 隐私模式下仅记住本页选择 */ }
-    }
+  // 同一视频退出宽屏或全屏后保留手动选择，切换视频时重新判断。
+  let currentVideo, manualTab;
+  function videoKey() {
+    const params = new URLSearchParams(location.search);
+    return [location.pathname, params.get('bvid'), params.get('p') || '1'].join(':');
   }
   function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
@@ -348,10 +345,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', '视频详情');
     const panels = {}, buttons = {};
-    let open = '', queue, pod, parts, initialized = false, currentVideo = '';
+    const viewed = new Set();
+    let tab, open = '', queue, pod, parts;
     function render() {
       for (const key of Object.keys(labels)) {
-        const active = !open && key === tab;
+        const active = open !== 'queue' && key === tab;
         panels[key].hidden = !active;
         buttons[key].setAttribute('aria-selected', String(active));
         buttons[key].tabIndex = key === tab ? 0 : -1;
@@ -365,10 +363,18 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       sub.hidden = !parts;
       next.hidden = !queue || !!open || !next.textContent;
       alignWidgets();
+      // 隐藏时设置 scrollTop 无效，换视频后等各标签首次显示再归零。
+      if (!panels[tab].hidden && !viewed.has(tab)) {
+        viewed.add(tab);
+        const scroller = tab === 'comments' ? find('#commentapp') : tab === 'dm' ? find('#danmukuBox') : panels[tab];
+        scroller?.scrollTo(0,0);
+      }
     }
     function select(key) {
-      remember(key);
-      open = '';
+      // 站内导航可能先改地址，下一帧才触发布局同步。
+      if (currentVideo !== videoKey()) sync();
+      manualTab = tab = key;
+      if (open === 'queue') open = '';
       render();
       if (key === 'comments') syncComments();
       syncDanmaku();
@@ -393,6 +399,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       });
     }
     const extras = add(panels.info,'bl-extras');
+    // 正文可能只更新文本节点，页面级观察器会忽略这类变化。
+    const infoObserver = new MutationObserver(schedule);
+    infoObserver.observe(panels.info,{subtree:true,childList:true,characterData:true});
     // 评论组件断开连接会清除内部观察器，播放器也要异步查找发送栏。
     // 这两个组件只调整显示位置，始终保留原始父节点。
     const slot = add(panels.dm,'bl-send-slot');
@@ -459,11 +468,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
-      if (!initialized || (queue && queue !== oldQueue) || (pod && pod !== oldPod && !queue) || changed) {
+      if (changed || (queue && queue !== oldQueue) || (pod && pod !== oldPod && !queue)) {
         open = queue ? 'queue' : pod ? 'pod' : '';
       }
       if ((open === 'queue' && !queue) || (open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
-      initialized = true;
       render();
     }
 
@@ -527,15 +535,18 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       }
     }
     function sync() {
-      const videoId = location.pathname + ':' + (new URLSearchParams(location.search).get('bvid') || '');
+      const videoId = videoKey();
       const changed = currentVideo !== videoId;
       currentVideo = videoId;
       if (changed) {
-        Object.values(panels).forEach(p => p.scrollTop = 0);
-        find('#commentapp')?.scrollTo(0,0);
+        manualTab = null;
+        viewed.clear();
       }
       move(find('.up-panel-container'),left);
-      move(find('.video-desc-container'),panels.info,panels.info.firstChild);
+      const desc = find('.video-desc-container');
+      move(desc,panels.info,panels.info.firstChild);
+      const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
+      tab = manualTab || (body && body !== '-' ? 'info' : 'comments');
       // 换集时若站点替换整个信息列表，旧项的占位节点也会离开文档。
       for (const item of [...meta.children]) {
         const anchor = moves.get(item);
@@ -567,6 +578,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       destroy() {
         events.abort();
         geometry.disconnect();
+        infoObserver.disconnect();
         for (const [el,anchor] of [...moves].reverse()) {
           if (anchor.parentNode && el.isConnected) place(anchor.parentNode,el,anchor);
           anchor.remove();
