@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.0
+// @version      1.0.1
 // @description  放大原生播放器，右栏切换简介、评论、推荐、弹幕和播放队列
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/*
@@ -136,7 +136,7 @@
   }
   & [data-bl-side] > .action-list-container { order:-6 }
   & [data-bl-side] > .action-list-container[data-bl-open] { flex:1 1 0 !important; overflow:hidden }
-  & [data-bl-side] > .video-pod[data-bl-open] { max-height:50% !important; overflow:hidden }
+  & [data-bl-side] > .video-pod:is([data-bl-open],:has(.video-pod__slide.popup-visible)) { max-height:50% !important; overflow:hidden }
   & [data-bl-open] :is(.action-list-body,.action-list-body-bottom,.action-list) {
     min-height:0; flex:1 1 0; height:auto !important; max-height:none !important;
   }
@@ -146,6 +146,17 @@
     flex:0 1 auto; min-height:0; height:auto !important; max-height:none !important;
     overflow-y:auto; overscroll-behavior:contain;
   }
+  /* 分组菜单在合集内占位，避免浮到评论区。展开时优先给分组列表留空间。 */
+  & .video-pod__slide.popup-visible {
+    display:flex; flex-direction:column; height:auto; min-height:0;
+  }
+  & .video-pod__slide .slide-viewport { flex:none }
+  & .video-pod__slide .pod-slide-more-panel {
+    position:static; width:auto !important; padding:8px 10px 0 0; box-shadow:none;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  & .video-pod__slide .pod-slide-more-dropdown { overscroll-behavior:contain }
+  & .video-pod:has(.video-pod__slide.popup-visible) .video-pod__body { flex-basis:0 }
   & [data-bl-side] > .video-pod:not([data-bl-open]) :is(.video-pod__body,.header-bottom),
   & [data-bl-side]:not([data-bl-parts]) > .action-list-container:not([data-bl-open]) .action-list-body,
   & [data-bl-side]:not([data-bl-parts]) .multip-list-item-inner:has(.multip-list-item-active) :is(.multip-list,.expand-btn),
