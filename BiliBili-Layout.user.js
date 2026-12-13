@@ -1,7 +1,13 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.1
+// @version      1.0.2
+// @author       baozi-jpg
+// @license      MIT
+// @homepageURL  https://github.com/baozi-jpg/bilibili-layout
+// @supportURL   https://github.com/baozi-jpg/bilibili-layout/issues
+// @updateURL    https://github.com/baozi-jpg/bilibili-layout/releases/latest/download/BiliBili-Layout.user.js
+// @downloadURL  https://github.com/baozi-jpg/bilibili-layout/releases/latest/download/BiliBili-Layout.user.js
 // @description  放大原生播放器，右栏切换简介、评论、推荐、弹幕和播放队列
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/*
@@ -9,8 +15,34 @@
 // @match        https://www.bilibili.com/watchlater/*
 // @run-at       document-idle
 // @noframes
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // ==/UserScript==
+
+/*
+MIT License
+
+Copyright (c) 2026 baozi-jpg
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
 
 (() => {
   'use strict';
@@ -480,7 +512,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
       if (changed || (queue && queue !== oldQueue) || (pod && pod !== oldPod && !queue)) {
-        open = queue ? 'queue' : pod ? 'pod' : '';
+        open = queue ? 'queue' : pod && expandPod ? 'pod' : '';
       }
       if ((open === 'queue' && !queue) || (open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
       render();
@@ -586,6 +618,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     resize();
     return {
       root, player, left, side, sync, syncComments,
+      applyPodDefault() {
+        if (!pod || queue) return;
+        open = expandPod ? 'pod' : '';
+        render();
+      },
       destroy() {
         events.abort();
         geometry.disconnect();
@@ -610,6 +647,21 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
 
   let layout, frame;
+  let expandPod = GM_getValue('expandPod', false);
+  function registerPodMenu(id) {
+    const menuId = GM_registerMenuCommand(
+      (expandPod ? '☑' : '☐') + ' 默认展开分 P 和合集',
+      () => {
+        expandPod = !expandPod;
+        GM_setValue('expandPod', expandPod);
+        registerPodMenu(menuId);
+        layout?.applyPodDefault();
+      },
+      {id}
+    );
+  }
+  registerPodMenu();
+
   function update() {
     frame = 0;
     const root = document.querySelector('#mirror-vdcon');
