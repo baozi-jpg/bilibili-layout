@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.2
+// @version      1.0.3
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
@@ -74,13 +74,17 @@ SOFTWARE.
   & #playerWrap {
     order:-5; position:relative; margin:0 !important;
     width:100% !important; aspect-ratio:16/9; height:auto !important;
-    border-radius:14px; overflow:clip; background:#000;
+    border-radius:14px; overflow:clip;
   }
-  & #bilibili-player, & #bilibili-player-placeholder {
+  & #bilibili-player-placeholder { display:none !important }
+  & #bilibili-player {
     position:absolute !important; inset:0 !important; width:100% !important;
     height:100% !important; min-width:0 !important; margin:0 !important;
   }
-  & .bpx-player-container[data-screen="normal"] .bpx-player-video-area { height:100% !important }
+  & .bpx-player-container[data-screen="normal"] .bpx-player-video-area {
+    /* 先合成画面和黑底，再由外层裁圆角，避免边缘透出黑线。 */
+    height:100% !important; mask-image:linear-gradient(black,black);
+  }
   & .video-info-container {
     order:-4; height:auto !important; padding:0 !important; margin:7px 0 4px !important;
   }
@@ -193,6 +197,8 @@ SOFTWARE.
   & [data-bl-side]:not([data-bl-parts]) > .action-list-container:not([data-bl-open]) .action-list-body,
   & [data-bl-side]:not([data-bl-parts]) .multip-list-item-inner:has(.multip-list-item-active) :is(.multip-list,.expand-btn),
   & [data-bl-side] .pod-expand-btn, & [data-bl-side] .list-expand-btn { display:none !important }
+  & .video-pod:not([data-bl-open]), & .video-pod__header { cursor:pointer }
+  & .video-pod__header .header-bottom { cursor:auto }
   & .video-pod:not([data-bl-open]) .video-pod__header { height:auto !important; padding-block:14px }
   & :is(.video-pod__header .header-top,.action-list-header) { flex:none; align-items:center; gap:5px }
   & .bl-fold {
@@ -494,6 +500,13 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         }
       });
     }
+    // 只响应标题栏容器的空白处，保留原生链接、视图切换和分组菜单。
+    on(side,'click', e => {
+      if (!pod?.contains(e.target)) return;
+      if (e.target.matches('.video-pod:not([data-bl-open]), .video-pod__header, .video-pod__header .header-top, .video-pod__header .header-top > :is(.left,.right)')) {
+        pod.querySelector('.bl-fold')?.click();
+      }
+    });
     function syncQueues(changed) {
       const oldQueue = queue, oldPod = pod;
       queue = find('.action-list-container');
