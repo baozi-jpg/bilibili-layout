@@ -100,6 +100,8 @@ SOFTWARE.
     display:flex; align-items:center; gap:10px;
   }
   & .up-info--left { margin:0 !important; flex-shrink:0 }
+  /* 原生挂件外框为 80px，连同头像一起缩至普通头像的 48px。 */
+  & .up-info--left .up-avatar-wrap.has-pendant { zoom:.6 }
   & .up-info--right {
     display:flex !important; align-items:center; flex:1; min-width:0;
     gap:14px; overflow:visible; height:auto; margin:0 !important;
@@ -117,9 +119,37 @@ SOFTWARE.
   & .follow-btn.not-follow { color:var(--paper) !important; background:var(--ink) !important }
   & .up-info--right:has(.bl-fans) .not-follow .follow-btn-inner { font-size:0 !important }
   & .up-info--right:has(.bl-fans) .not-follow .follow-btn-inner::after { content:'关注'; font-size:14px }
+
+  & .members-info-container:has(> .membersinfo-normal) { padding:0 }
+  & .membersinfo-normal {
+    display:flex; align-items:flex-start; gap:10px;
+    & > .header {
+      flex:none; height:36px; line-height:36px; margin-top:6px;
+      padding:0 10px; font-size:14px; white-space:nowrap;
+    }
+    & .fold-btn { margin-left:6px }
+    & > .container {
+      flex:1; min-width:0; flex-wrap:nowrap; padding:0; overflow-x:auto;
+      max-height:none !important; scrollbar-width:thin;
+    }
+    /* 原生折叠高度按竖排卡片计算。沿用站点的展开按钮和状态。 */
+    & > .header.can-pointer + .container { flex-wrap:wrap; overflow:hidden }
+    & > .header:has(.fold-btn.unfold) + .container { max-height:48px !important }
+    & .membersinfo-upcard-wrap { flex:0 1 148px; min-width:110px; padding:0 }
+    & .membersinfo-upcard { flex-direction:row; gap:8px; height:48px }
+    & .avatar { flex:none }
+    & .avatar .add-follow-btn { inset:auto -3px -3px auto }
+    & .staff-info { min-width:0; margin:0; padding:0 6px 0 0; text-align:left }
+  }
+
   & [data-bl-left] > .video-toolbar-container {
     order:-2; grid-column:2; display:flex; align-items:center; width:auto !important;
     height:auto !important; margin:0 !important; padding:0 !important; border:0 !important;
+  }
+  @container (width > 740px) {
+    & [data-bl-left]:has(.membersinfo-normal) > .video-toolbar-container {
+      align-self:start; margin-top:6px !important;
+    }
   }
   & :is(.video-toolbar-container,.video-toolbar-left-main,.video-toolbar-right) { gap:7px }
   & :is(.video-toolbar-left,.video-toolbar-right,.video-toolbar-left-main,.toolbar-left-item-wrap) {
