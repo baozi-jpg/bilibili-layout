@@ -306,6 +306,10 @@ SOFTWARE.
   & [data-bl-left] > .bili-comments-bottom-fixed-wrapper { display:none !important }
   & .fixed-sidenav-storage { right:0 !important; bottom:4px !important; top:auto !important }
   & #bl-panel-dm { display:flex; flex-direction:column; overflow:hidden }
+  /* 播放器在窗口变化时按可用高度重建弹幕虚拟列表。零高度会让它只渲染两行。 */
+  & #bl-panel-dm[hidden] {
+    display:flex !important; position:absolute; inset:0; visibility:hidden; pointer-events:none;
+  }
   & #bl-panel-dm #danmukuBox { overflow:auto; overscroll-behavior:contain; flex:1; z-index:0 !important }
   & .bl-send-slot { flex:none; height:72px }
   & .bpx-player-sending-area {
@@ -385,9 +389,13 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   let currentVideo, manualTab;
   // 合集跨 BV、分 P 跨页码。只记录当前选集的手动选择，允许原生节点临时卸载。
   let currentPod, manualPod;
-  function videoKey() {
-    const params = new URLSearchParams(location.search);
-    return [location.pathname, params.get('bvid'), params.get('p') || '1'].join(':');
+  // 播单中的分 P 属于同一项。换项才重新展开队列。
+  let currentItem, manualQueue;
+  function itemKey(params) {
+    return location.pathname.replace(/\/$/, '') + ':' + (params.get('bvid') || params.get('oid') || '');
+  }
+  function videoKey(params = new URLSearchParams(location.search)) {
+    return itemKey(params) + ':' + (params.get('p') || '1');
   }
   function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
@@ -419,9 +427,20 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       if (!moves.has(el)) {
         const anchor = document.createComment('bl');
         el.before(anchor);
-        moves.set(el, anchor);
+        moves.set(el, {anchor, parent});
       }
       place(parent, el, before);
+    }
+    // 只清理仍在脚本指定位置的旧内容。站点已取回复用的节点重新记录原位。
+    function pruneMoves() {
+      for (const [el, {anchor, parent}] of moves) {
+        if (el.parentNode === parent) {
+          if (anchor.isConnected && el.isConnected) continue;
+          if (!anchor.isConnected) el.remove();
+        }
+        anchor.remove();
+        moves.delete(el);
+      }
     }
     root.setAttribute('data-bl-layout','');
     left.setAttribute('data-bl-left','');
@@ -435,7 +454,17 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     tabs.setAttribute('aria-label', '视频详情');
     const panels = {}, buttons = {};
     const viewed = new Set();
-    let tab, open = '', queue, pod, parts;
+    let tab, open = '', queue, pod, parts, activeRow, lastVisible;
+    function revealActive() {
+      let active;
+      if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
+      if (open === 'parts') active = parts?.querySelector('.multip-list-item-active');
+      if (open === 'queue') active = activeRow;
+      if (active && active !== lastVisible) {
+        active.scrollIntoView({block:'center', container:'nearest', behavior:'instant'});
+      }
+      lastVisible = active;
+    }
     function render() {
       for (const key of Object.keys(labels)) {
         const active = open !== 'queue' && key === tab;
@@ -449,8 +478,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         el.querySelector('.bl-fold')?.setAttribute('aria-expanded', String(open === key));
       }
       side.toggleAttribute('data-bl-parts', open === 'parts');
+      panels.dm.inert = panels.dm.hidden;
       sub.hidden = !parts;
       next.hidden = !queue || !!open || !next.textContent;
+      revealActive();
       alignWidgets();
       // 隐藏时设置 scrollTop 无效，换视频后等各标签首次显示再归零。
       if (!panels[tab].hidden && !viewed.has(tab)) {
@@ -464,9 +495,18 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       if (currentVideo !== videoKey()) sync();
       manualTab = tab = key;
       if (open === 'queue') open = '';
+      if (queue) manualQueue = open;
       render();
       if (key === 'comments') syncComments();
       syncDanmaku();
+    }
+    // 标签和折叠按钮的操作键不能同时触发播放器的快进、暂停或全屏。
+    for (const type of ['keydown','keyup']) {
+      on(side, type, e => {
+        if (!e.target.matches('.bl-tab,.bl-fold')) return;
+        if (e.key === ' ' || e.key === 'Enter' ||
+          (e.target.matches('.bl-tab') && ['ArrowLeft','ArrowRight'].includes(e.key))) e.stopPropagation();
+      });
     }
     for (const [key,label] of Object.entries(labels)) {
       const btn = buttons[key] = add(tabs, 'bl-tab', label, 'button');
@@ -479,7 +519,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       btn.setAttribute('aria-controls',panel.id);
       on(btn,'click', () => select(key));
       on(btn,'keydown', e => {
-        if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+        if (e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft','ArrowRight'].includes(e.key)) return;
         e.preventDefault();
         const keys = Object.keys(labels);
         const dest = keys.at((keys.indexOf(key) + (e.key === 'ArrowLeft' ? -1 : 1)) % keys.length);
@@ -534,11 +574,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         e.stopPropagation();
         open = open === key ? '' : key;
         if (key === 'pod' && !queue) manualPod = open === 'pod';
+        if (queue) manualQueue = open;
         render();
-        if (open) {
-          const active = side.querySelector('[data-bl-open] .video-pod__item.active, .siglep-active, .multip-list-item-active');
-          if (active) active.scrollIntoView({block:'nearest', container:'nearest'});
-        }
       });
     }
     // 只响应标题栏容器的空白处，保留原生链接、视图切换和分组菜单。
@@ -548,11 +585,21 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         pod.querySelector('.bl-fold')?.click();
       }
     });
-    function syncQueues(changed) {
-      const oldQueue = queue;
+    // 连播可能只更新当前行的 class，或稍后才给合集标题补上链接。
+    const listObserver = new MutationObserver(records => {
+      if (records.some(r => r.attributeName === 'href' ? r.target.closest('.video-pod__header') :
+        r.target.matches('.active,.siglep-active,.singlep-active,.multip-list-item-active'))) schedule();
+    });
+    function syncQueues() {
+      const oldQueue = queue, oldPod = pod;
       queue = find('.action-list-container');
       pod = find('.video-pod');
       move(pod, side);
+      if (queue !== oldQueue || pod !== oldPod) {
+        listObserver.disconnect();
+        if (queue) listObserver.observe(queue, {subtree:true,attributeFilter:['class']});
+        if (pod) listObserver.observe(pod, {subtree:true,attributeFilter:['class','href']});
+      }
       const active = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
       parts = active?.closest('.multip-list');
       if (parts) {
@@ -560,15 +607,13 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         setText(subTitle, '视频选集（' + (items.indexOf(active) + 1) + '/' + items.length + '）');
         foldButton(sub, 'parts', '视频选集');
       }
-      const row = active?.closest('.action-list-item-wrap');
-      const nextTitle = row?.nextElementSibling?.querySelector('.main .title');
+      activeRow = active?.closest('.action-list-item-wrap');
+      const nextTitle = activeRow?.nextElementSibling?.querySelector('.main .title');
       setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
       if (pod && !queue) {
         const link = pod.querySelector('.video-pod__header a[href*="sid="]');
-        // 站点可能复用标题节点，在切换地址后才单独更新合集链接。
-        if (link) observer.observe(link, {attributeFilter:['href']});
         const sid = link && new URLSearchParams(link.search).get('sid');
         const key = sid ? 'sid:' + sid : location.pathname.replace(/\/$/, '');
         if (currentPod !== key) {
@@ -576,10 +621,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
           manualPod = undefined;
         }
         open = (manualPod ?? expandPod) ? 'pod' : '';
-      } else if (changed || (queue && queue !== oldQueue)) {
-        open = queue ? 'queue' : '';
+      } else {
+        open = queue ? (manualQueue ?? 'queue') : '';
       }
-      if ((open === 'queue' && !queue) || (open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
+      if ((open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
       render();
     }
 
@@ -643,7 +688,14 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       }
     }
     function sync() {
-      const videoId = videoKey();
+      pruneMoves();
+      const params = new URLSearchParams(location.search);
+      const item = itemKey(params);
+      if (currentItem !== item) {
+        currentItem = item;
+        manualQueue = undefined;
+      }
+      const videoId = videoKey(params);
       const changed = currentVideo !== videoId;
       currentVideo = videoId;
       if (changed) {
@@ -655,14 +707,6 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
       tab = manualTab || (body && body !== '-' ? 'info' : 'comments');
-      // 换集时若站点替换整个信息列表，旧项的占位节点也会离开文档。
-      for (const item of [...meta.children]) {
-        const anchor = moves.get(item);
-        if (anchor && !anchor.isConnected) {
-          item.remove();
-          moves.delete(item);
-        }
-      }
       // 只取出灰条三项，榜单、版权等可变内容留在原生组件内，独立于简介正文。
       move(find('.video-info-meta'),extras);
       for (const item of extras.querySelectorAll('.video-info-detail-list > :is(.view,.dm,.pubdate-ip)')) {
@@ -675,7 +719,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       move(find('.rcmd-tab,.recommend-list-container'),panels.videos);
       move(find('.video-pod-above-modules'),panels.videos);
       syncToolbar();
-      syncQueues(changed);
+      syncQueues();
       syncDanmaku();
       syncComments();
     }
@@ -693,8 +737,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         events.abort();
         geometry.disconnect();
         infoObserver.disconnect();
-        for (const [el,anchor] of [...moves].reverse()) {
-          if (anchor.parentNode && el.isConnected) place(anchor.parentNode,el,anchor);
+        listObserver.disconnect();
+        for (const [el,{anchor,parent}] of [...moves].reverse()) {
+          // 右栏被替换时，其中的简介等仍有原位可归还。站点主动移除的节点不复活。
+          if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
           anchor.remove();
         }
         for (const el of owned.reverse()) el.remove();
@@ -734,8 +780,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     const player = root?.querySelector('#playerWrap .bpx-player-container');
     const left = root?.querySelector('.left-container,.playlist-container--left');
     const side = root?.querySelector('.right-container-inner,.playlist-container--right');
+    // 窄窗滚到详情区时，站点会将播放器浮成小窗。保留面板，避免整页高度突变。
     const supported = /^\/(?:video\/(?:BV|av)|list\/|watchlater\/|medialist\/play\/)/i.test(location.pathname)
-      && left && side && player?.dataset.screen === 'normal' && !document.fullscreenElement
+      && left && side && ['normal','mini'].includes(player?.dataset.screen) && !document.fullscreenElement
       && root.querySelector('.video-info-container');
     if (layout && (!supported || layout.root !== root || layout.player !== player || layout.side !== side || layout.left !== left)) {
       layout.destroy();
