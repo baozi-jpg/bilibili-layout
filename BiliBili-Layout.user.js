@@ -325,7 +325,7 @@ SOFTWARE.
   & .bpx-player-sending-area .bpx-player-dm-hint { display:none }
   & .bpx-player-sending-area .bpx-player-dm-btn-send { width:46px; flex:none }
 }
-body:has([data-bl-layout]) .video-tool-more-dropdown > :is(.video-note,.video-complaint,.new-charge-btn) {
+body:has([data-bl-layout]) .video-tool-more-dropdown > :is(.video-note,.video-complaint,.old-charge-btn,.new-charge-btn) {
   display:flex; align-items:center; justify-content:flex-start; gap:6px;
   width:100% !important; height:40px !important; margin:0 !important; padding:0 14px;
   box-sizing:border-box; color:var(--text1,#18191c); border:none; background:none; cursor:pointer;
@@ -592,7 +592,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       if (menu) {
         move(right.querySelector(':scope > .video-watchlater'), menu);
         const watch = menu.querySelector(':scope > .video-watchlater');
-        for (const selector of ['.video-toolbar-right > .video-note','.video-toolbar-right > .video-complaint','.up-panel-container .new-charge-btn.charge-btn-loaded']) {
+        for (const selector of ['.video-toolbar-right > .video-note','.video-toolbar-right > .video-complaint','.up-panel-container :is(.old-charge-btn,.new-charge-btn.charge-btn-loaded)']) {
           move(find(selector), menu, watch);
         }
       }
