@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.3
+// @version      1.0.4
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
@@ -125,19 +125,27 @@ SOFTWARE.
   & :is(.video-toolbar-left,.video-toolbar-right,.video-toolbar-left-main,.toolbar-left-item-wrap) {
     width:auto !important; margin:0 !important; height:auto !important; padding:0 !important;
   }
+  & .video-toolbar-container {
+    --bl-pad:12px; --bl-icon:23px; --bl-icon-x:calc(var(--bl-pad) + var(--bl-icon) / 2);
+  }
   & .video-toolbar-left-item, & .video-toolbar-right > .video-tool-more {
     display:flex; align-items:center; justify-content:center;
     width:auto !important; height:36px !important; min-width:36px; box-sizing:border-box;
-    margin:0 !important; padding:0 12px !important; background:var(--soft); border-radius:20px;
+    margin:0 !important; padding:0 var(--bl-pad) !important; background:var(--soft); border-radius:20px;
     font-size:13px; cursor:pointer; white-space:nowrap;
   }
   & :is(.video-toolbar-left-item,.video-toolbar-right > .video-tool-more):hover {
     background:color-mix(in srgb,var(--ink) 10%,var(--paper));
   }
   & .video-tool-more.video-toolbar-right-item { padding:0 !important }
-  & .video-toolbar-left-item > svg, & .video-share > svg {
-    width:23px !important; height:23px !important; flex:none;
+  & .video-toolbar-left-item > .video-toolbar-item-icon, & .video-share > svg {
+    width:var(--bl-icon) !important; height:var(--bl-icon) !important; flex:none;
   }
+  /* 三连完成动画会先读取坐标再移到 body，和长按进度圈共用图标中心。 */
+  & .toolbar-left-item-wrap :is(.ring-progress,.svga-center) {
+    left:var(--bl-icon-x) !important; top:50% !important; translate:-50% -50%;
+  }
+  & .video-toolbar-left .selfdef-triple-anime { left:calc(var(--bl-icon-x) - 48px) }
   /* 计数悬停时切换为“点击复制”，留出四个字的空间，图标与文字一起居中。 */
   & .video-share { width:auto !important; min-width:83px; height:36px !important; justify-content:center }
   & .video-share-info { display:grid; place-items:center; width:auto !important; height:20px !important }
@@ -302,7 +310,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   &:has(.video-note-fake) .video-note { display:contents }
 }
 @container (max-width: 900px) {
-  #mirror-vdcon[data-bl-layout] .video-toolbar-left-item { padding:0 7px !important }
+  #mirror-vdcon[data-bl-layout] .video-toolbar-container { --bl-pad:7px }
   #mirror-vdcon[data-bl-layout] .up-info--right { gap:5px }
 }
 @container (max-width: 740px) {
@@ -345,6 +353,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
   // 同一视频退出宽屏或全屏后保留手动选择，切换视频时重新判断。
   let currentVideo, manualTab;
+  // 合集跨 BV、分 P 跨页码。只记录当前选集的手动选择，允许原生节点临时卸载。
+  let currentPod, manualPod;
   function videoKey() {
     const params = new URLSearchParams(location.search);
     return [location.pathname, params.get('bvid'), params.get('p') || '1'].join(':');
@@ -493,6 +503,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       on(btn,'click', e => {
         e.stopPropagation();
         open = open === key ? '' : key;
+        if (key === 'pod' && !queue) manualPod = open === 'pod';
         render();
         if (open) {
           const active = side.querySelector('[data-bl-open] .video-pod__item.active, .siglep-active, .multip-list-item-active');
@@ -508,7 +519,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       }
     });
     function syncQueues(changed) {
-      const oldQueue = queue, oldPod = pod;
+      const oldQueue = queue;
       queue = find('.action-list-container');
       pod = find('.video-pod');
       move(pod, side);
@@ -524,8 +535,19 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
-      if (changed || (queue && queue !== oldQueue) || (pod && pod !== oldPod && !queue)) {
-        open = queue ? 'queue' : pod && expandPod ? 'pod' : '';
+      if (pod && !queue) {
+        const link = pod.querySelector('.video-pod__header a[href*="sid="]');
+        // 站点可能复用标题节点，在切换地址后才单独更新合集链接。
+        if (link) observer.observe(link, {attributeFilter:['href']});
+        const sid = link && new URLSearchParams(link.search).get('sid');
+        const key = sid ? 'sid:' + sid : location.pathname.replace(/\/$/, '');
+        if (currentPod !== key) {
+          currentPod = key;
+          manualPod = undefined;
+        }
+        open = (manualPod ?? expandPod) ? 'pod' : '';
+      } else if (changed || (queue && queue !== oldQueue)) {
+        open = queue ? 'queue' : '';
       }
       if ((open === 'queue' && !queue) || (open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
       render();
@@ -632,6 +654,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     return {
       root, player, left, side, sync, syncComments,
       applyPodDefault() {
+        manualPod = undefined;
         if (!pod || queue) return;
         open = expandPod ? 'pod' : '';
         render();
