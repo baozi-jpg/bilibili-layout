@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.4
+// @version      1.0.5
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
