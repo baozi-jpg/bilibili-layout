@@ -428,25 +428,24 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     function move(el, parent, before = null) {
       if (!el || !parent || el.parentNode === parent) return;
       const entry = moves.get(el);
-      if (entry) {
-        entry.parent = parent;
-      } else {
-        const anchor = document.createComment('bl');
-        el.before(anchor);
-        moves.set(el, {anchor, parent});
-      }
+      const anchor = entry?.anchor || document.createComment('bl');
+      if (!entry) el.before(anchor);
       place(parent, el, before);
+      moves.set(el, {anchor, parent});
     }
-    // 只清理仍在脚本指定位置的旧内容。目标容器卸载时先归还节点，站点已取回复用的节点重新记录原位。
+    // 目标容器被替换时归还原节点，站点主动移除或取回的节点不复活。
+    function restore(el, {anchor, parent}) {
+      if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
+      anchor.remove();
+      moves.delete(el);
+    }
     function pruneMoves() {
-      for (const [el, {anchor, parent}] of moves) {
-        if (el.parentNode === parent) {
-          if (anchor.isConnected && el.isConnected) continue;
-          if (!anchor.isConnected) el.remove();
-          else if (anchor.parentNode) place(anchor.parentNode, el, anchor);
+      for (const [el, entry] of moves) {
+        if (el.parentNode === entry.parent) {
+          if (entry.anchor.isConnected && el.isConnected) continue;
+          if (!entry.anchor.isConnected) el.remove();
         }
-        anchor.remove();
-        moves.delete(el);
+        restore(el, entry);
       }
     }
     root.setAttribute('data-bl-layout','');
@@ -644,12 +643,40 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       render();
     }
 
+    let toolbarMenu, followButton;
+    const followObserver = new MutationObserver(syncFans);
+    function syncFans() {
+      const up = find('.up-panel-container .up-info-container');
+      const button = up?.querySelector('.follow-btn');
+      if (button !== followButton) {
+        followObserver.disconnect();
+        followButton = button;
+        // 关注状态和粉丝数可能只修改 class 或已有文本节点。
+        if (button) followObserver.observe(button, {
+          subtree:true, attributeFilter:['class'], childList:true, characterData:true
+        });
+      }
+      const detail = up?.querySelector('.up-info__detail');
+      if (!detail) return;
+      const count = button?.matches('.not-follow') &&
+        button.querySelector('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
+      const fans = detail.querySelector('.bl-fans');
+      if (!count) fans?.remove();
+      else setText(fans || add(detail,'bl-fans'),count + ' 粉丝');
+    }
     function syncToolbar() {
       const toolbar = find('.video-toolbar-container');
       const right = toolbar?.querySelector('.video-toolbar-right');
       const icon = right?.querySelector('.video-tool-more-icon');
       const menu = (document.getElementById(icon?.getAttribute('aria-describedby')) ||
         right?.querySelector('.video-tool-more-popover'))?.querySelector('.video-tool-more-dropdown');
+      // 弹窗切换时旧菜单可能还在执行退出动画，仅归还脚本移入的按钮。
+      if (toolbarMenu && toolbarMenu !== menu) {
+        for (const [el, entry] of moves) {
+          if (entry.parent === toolbarMenu) restore(el, entry);
+        }
+      }
+      toolbarMenu = menu;
       if (menu) {
         move(right.querySelector(':scope > .video-watchlater'), menu);
         const watch = menu.querySelector(':scope > .video-watchlater');
@@ -657,11 +684,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
           move(find(selector), menu, watch);
         }
       }
-      const up = find('.up-info-container');
-      const detail = up?.querySelector('.up-info__detail');
-      const count = up?.querySelector('.follow-btn.not-follow .follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
-      if (!count) detail?.querySelector('.bl-fans')?.remove();
-      if (detail && count) setText(detail.querySelector('.bl-fans') || add(detail,'bl-fans'),count + ' 粉丝');
+      syncFans();
     }
     let expandedList;
     function syncDanmaku() {
@@ -755,11 +778,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         geometry.disconnect();
         infoObserver.disconnect();
         listObserver.disconnect();
-        for (const [el,{anchor,parent}] of [...moves].reverse()) {
-          // 右栏被替换时，其中的简介等仍有原位可归还。站点主动移除的节点不复活。
-          if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
-          anchor.remove();
-        }
+        followObserver.disconnect();
+        for (const [el, entry] of [...moves].reverse()) restore(el, entry);
         for (const el of owned.reverse()) el.remove();
         queue?.removeAttribute('data-bl-open');
         pod?.removeAttribute('data-bl-open');

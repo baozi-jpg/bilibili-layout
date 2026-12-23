@@ -329,13 +329,21 @@ test('更多菜单弹窗重建时保留移入的工具栏按钮，退出普通�
   });
   await settle(page);
   assert.equal(await page.locator('#pop-1 .video-watchlater').count(), 1);
+  const watch = await page.locator('#pop-1 .video-watchlater').elementHandle();
   await page.evaluate(() => {
-    document.getElementById('pop-1').remove();
+    // 旧弹窗在退出动画结束前仍然连接在文档中。
+    document.getElementById('pop-1').hidden = true;
     document.body.insertAdjacentHTML('beforeend', '<div id="pop-2"><div class="video-tool-more-dropdown"></div></div>');
     document.querySelector('.video-tool-more-icon').setAttribute('aria-describedby', 'pop-2');
   });
   await settle(page);
-  assert.equal(await page.locator('#pop-2 .video-watchlater').count(), 1);
+  assert.equal(await watch.evaluate(el => !!el.closest('#pop-2')), true);
+  await page.evaluate(() => {
+    document.getElementById('pop-2').remove();
+    document.body.insertAdjacentHTML('beforeend', '<div id="pop-2"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await watch.evaluate(el => el === document.querySelector('#pop-2 .video-watchlater')), true);
   await screen(page, 'wide');
   assert.equal(await page.locator('.video-toolbar-right > .video-watchlater').count(), 1);
 });
@@ -379,12 +387,33 @@ test('粉丝数仅从 UP 主信息栏未关注按钮提取，不误匹配其他�
   });
   await settle(page);
   assert.equal(await page.innerText('.up-info__detail .bl-fans'), '12.3万 粉丝');
-  await page.evaluate(() => {
-    const btn = document.querySelector('.up-info-container .follow-btn');
-    btn.classList.remove('not-follow');
-    btn.innerHTML = '<span class="follow-btn-inner">已关注 12.3万</span>';
-  });
+  await page.locator('.up-info-container .follow-btn').evaluate(btn => btn.classList.remove('not-follow'));
   await settle(page);
   assert.equal(await page.locator('.up-info__detail .bl-fans').count(), 0);
 });
 
+test('UP 主关注按钮只更新文本时同步粉丝数', async t => {
+  const page = await setup(t);
+  await page.locator('.left-container').evaluate(left => left.insertAdjacentHTML('beforeend', `
+    <div class="up-panel-container"><div class="up-info-container">
+      <div class="up-info__detail"></div>
+      <div class="follow-btn not-follow"><span class="follow-btn-inner">关注 123</span></div>
+    </div></div>`));
+  await settle(page);
+  const label = page.locator('.follow-btn-inner');
+  await label.evaluate(el => { el.firstChild.data = '关注 235'; });
+  await settle(page);
+  assert.equal(await page.innerText('.bl-fans'), '235 粉丝');
+});
+
+test('moveBefore 不可用时仍能迁移和还原原生节点', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    Element.prototype.moveBefore = () => { throw new DOMException('unsupported', 'HierarchyRequestError'); };
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<div class="video-tag-container">视频标签</div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.bl-extras .video-tag-container').count(), 1);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.left-container > .video-tag-container').count(), 1);
+});
