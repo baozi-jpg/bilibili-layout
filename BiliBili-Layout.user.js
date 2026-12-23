@@ -50,7 +50,7 @@ SOFTWARE.
   const style = document.createElement('style');
   style.id = 'bl-style';
   style.textContent = `
-#app:has(#mirror-vdcon[data-bl-layout]) { min-width:0 !important }
+body[data-bl-active] #app { min-width:0 !important }
 #mirror-vdcon[data-bl-layout] {
   --ink:var(--text1,#18191c); --muted:var(--text2,#61666d);
   --paper:var(--bg1,#fff); --soft:var(--graph_bg_regular,#f5f5f5);
@@ -330,12 +330,12 @@ SOFTWARE.
   & .bpx-player-sending-area .bpx-player-dm-hint { display:none }
   & .bpx-player-sending-area .bpx-player-dm-btn-send { width:46px; flex:none }
 }
-body:has([data-bl-layout]) .video-tool-more-dropdown > :is(.video-note,.video-complaint,.old-charge-btn,.new-charge-btn) {
+body[data-bl-active] .video-tool-more-dropdown > :is(.video-note,.video-complaint,.old-charge-btn,.new-charge-btn) {
   display:flex; align-items:center; justify-content:flex-start; gap:6px;
   width:100% !important; height:40px !important; margin:0 !important; padding:0 14px;
   box-sizing:border-box; color:var(--text1,#18191c); border:none; background:none; cursor:pointer;
 }
-body:has([data-bl-layout]) .video-tool-more-dropdown {
+body[data-bl-active] .video-tool-more-dropdown {
   display:flex; flex-direction:column;
   & > .video-watchlater { order:99; width:100%; box-sizing:border-box; border-top:1px solid var(--line_regular,#ddd) }
   & > :hover { background:var(--graph_bg_regular,#eee) }
@@ -402,46 +402,72 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
   function place(parent, node, before = null) {
     // 支持 moveBefore 的浏览器可以保留评论等自定义元素的连接状态。
-    if (parent.moveBefore && node.isConnected && parent.isConnected) parent.moveBefore(node, before);
-    else parent.insertBefore(node, before);
+    if (parent.moveBefore && node.isConnected && parent.isConnected) {
+      try {
+        parent.moveBefore(node, before);
+        return;
+      } catch {}
+    }
+    parent.insertBefore(node, before);
   }
 
   function mount(root, left, side, player) {
     const find = selector => root.querySelector(selector);
     const moves = new Map();
-    const owned = [];
+    const owned = new Set();
+    const props = new Set();
     const events = new AbortController();
-    const on = (el, type, callback) => el.addEventListener(type, callback, {signal:events.signal});
+    const on = (el, type, callback, options) => el.addEventListener(type, callback, {signal:events.signal, ...options});
+    function setProp(name, value) {
+      // 站点可能覆盖整个 style，直接比较当前行内值，不另存一份可能过期的副本。
+      if (root.style.getPropertyValue(name) === value) return;
+      props.add(name);
+      root.style.setProperty(name, value);
+    }
     function add(parent, className, text = '', tag = 'div') {
       const el = document.createElement(tag);
       el.className = className;
       el.textContent = text;
       if (tag === 'button') el.type = 'button';
       parent.append(el);
-      owned.push(el);
+      owned.add(el);
       return el;
     }
     // 保留原位置，离开普通模式时按相反顺序还原。播放器本身始终留在原处。
     function move(el, parent, before = null) {
       if (!el || !parent || el.parentNode === parent) return;
-      if (!moves.has(el)) {
-        const anchor = document.createComment('bl');
-        el.before(anchor);
-        moves.set(el, {anchor, parent});
-      }
+      const entry = moves.get(el);
+      const anchor = entry?.anchor || document.createComment('bl');
+      if (!entry) el.before(anchor);
       place(parent, el, before);
+      moves.set(el, {anchor, parent});
     }
-    // 只清理仍在脚本指定位置的旧内容。站点已取回复用的节点重新记录原位。
+    // 目标容器被替换时归还原节点，站点主动移除或取回的节点不复活。
+    function restore(el, {anchor, parent}) {
+      if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
+      anchor.remove();
+      moves.delete(el);
+    }
     function pruneMoves() {
-      for (const [el, {anchor, parent}] of moves) {
-        if (el.parentNode === parent) {
-          if (anchor.isConnected && el.isConnected) continue;
-          if (!anchor.isConnected) el.remove();
+      for (const [el, entry] of moves) {
+        if (el.parentNode === entry.parent) {
+          if (entry.anchor.isConnected && el.isConnected) continue;
+          if (!entry.anchor.isConnected) el.remove();
         }
-        anchor.remove();
-        moves.delete(el);
+        restore(el, entry);
       }
     }
+    function intact() {
+      for (const el of owned) {
+        if (el.isConnected) continue;
+        // 原生组件可能复用，移除其旧按钮和计数。固定面板被清空时则整组重建。
+        if (!el.matches('.bl-fold,.bl-fans')) return false;
+        el.remove();
+        owned.delete(el);
+      }
+      return true;
+    }
+    document.body.setAttribute('data-bl-active','');
     root.setAttribute('data-bl-layout','');
     left.setAttribute('data-bl-left','');
     side.setAttribute('data-bl-side','');
@@ -529,8 +555,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     }
     const extras = add(panels.info,'bl-extras');
     // 正文可能只更新文本节点，页面级观察器会忽略这类变化。
+    let description;
     const infoObserver = new MutationObserver(schedule);
-    infoObserver.observe(panels.info,{subtree:true,childList:true,characterData:true});
     // 评论组件断开连接会清除内部观察器，播放器也要异步查找发送栏。
     // 这两个组件只调整显示位置，始终保留原始父节点。
     const slot = add(panels.dm,'bl-send-slot');
@@ -541,10 +567,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       if (!panels.comments.hidden) {
         const area = panels.comments.getBoundingClientRect();
         const origin = left.getBoundingClientRect();
-        root.style.setProperty('--bl-comments-left',area.left - origin.left + 1 + 'px');
-        root.style.setProperty('--bl-comments-top',area.top - origin.top + 'px');
-        root.style.setProperty('--bl-comments-width',area.width - 2 + 'px');
-        root.style.setProperty('--bl-comments-height',area.height - 1 + 'px');
+        setProp('--bl-comments-left',area.left - origin.left + 1 + 'px');
+        setProp('--bl-comments-top',area.top - origin.top + 'px');
+        setProp('--bl-comments-width',area.width - 2 + 'px');
+        setProp('--bl-comments-height',area.height - 1 + 'px');
         // 模式切换可能归零滚动位置却不触发 scroll，让原生监听器重新判断是否收回浮框。
         if (opening && left.querySelector(':scope > .bili-comments-bottom-fixed-wrapper')) {
           find('#commentapp')?.dispatchEvent(new Event('scroll'));
@@ -556,15 +582,24 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       root.toggleAttribute('data-bl-show-send', !panels.dm.hidden);
       if (panels.dm.hidden) return;
       const {left,top,width} = slot.getBoundingClientRect();
-      root.style.setProperty('--bl-x',left + 'px');
-      root.style.setProperty('--bl-y',top + 'px');
-      root.style.setProperty('--bl-send-width',width + 'px');
+      setProp('--bl-x',left + 'px');
+      setProp('--bl-y',top + 'px');
+      setProp('--bl-send-width',width + 'px');
+    }
+    let scrollFrame = 0;
+    function scheduleSendingBar() {
+      if (panels.dm.hidden || scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        alignSendingBar();
+      });
     }
     const geometry = new ResizeObserver(alignWidgets);
     geometry.observe(slot);
     geometry.observe(left);
     geometry.observe(panels.comments);
-    on(window,'scroll',alignSendingBar);
+    geometry.observe(panels.dm);
+    on(window,'scroll',scheduleSendingBar,{passive:true});
 
     function foldButton(header, key, label) {
       if (!header || header.querySelector('.bl-fold')) return;
@@ -636,12 +671,40 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       render();
     }
 
+    let toolbarMenu, followButton;
+    const followObserver = new MutationObserver(syncFans);
+    function syncFans() {
+      const up = find('.up-panel-container .up-info-container');
+      const button = up?.querySelector('.follow-btn');
+      if (button !== followButton) {
+        followObserver.disconnect();
+        followButton = button;
+        // 关注状态和粉丝数可能只修改 class 或已有文本节点。
+        if (button) followObserver.observe(button, {
+          subtree:true, attributeFilter:['class'], childList:true, characterData:true
+        });
+      }
+      const detail = up?.querySelector('.up-info__detail');
+      if (!detail) return;
+      const count = button?.matches('.not-follow') &&
+        button.querySelector('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
+      const fans = detail.querySelector('.bl-fans');
+      if (!count) fans?.remove();
+      else setText(fans || add(detail,'bl-fans'),count + ' 粉丝');
+    }
     function syncToolbar() {
       const toolbar = find('.video-toolbar-container');
       const right = toolbar?.querySelector('.video-toolbar-right');
       const icon = right?.querySelector('.video-tool-more-icon');
       const menu = (document.getElementById(icon?.getAttribute('aria-describedby')) ||
         right?.querySelector('.video-tool-more-popover'))?.querySelector('.video-tool-more-dropdown');
+      // 弹窗切换时旧菜单可能还在执行退出动画，仅归还脚本移入的按钮。
+      if (toolbarMenu && toolbarMenu !== menu) {
+        for (const [el, entry] of moves) {
+          if (entry.parent === toolbarMenu) restore(el, entry);
+        }
+      }
+      toolbarMenu = menu;
       if (menu) {
         move(right.querySelector(':scope > .video-watchlater'), menu);
         const watch = menu.querySelector(':scope > .video-watchlater');
@@ -649,10 +712,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
           move(find(selector), menu, watch);
         }
       }
-      const detail = find('.up-info__detail');
-      const count = find('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
-      if (!count) detail?.querySelector('.bl-fans')?.remove();
-      if (detail && count) setText(detail.querySelector('.bl-fans') || add(detail,'bl-fans'),count + ' 粉丝');
+      syncFans();
     }
     let expandedList;
     function syncDanmaku() {
@@ -671,10 +731,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       const reserve = 99 + Math.min(31, Math.max(24, w * .0175));
       const video = Math.floor(Math.min(w * .695, available - gap - 320, Math.max(740,(h - reserve) * 16 / 9)));
       const sidebar = Math.max(320, Math.round(video * 676 / 1761));
-      root.style.setProperty('--bl-width', (w <= 1040 ? available : video + gap + sidebar) + 'px');
-      root.style.setProperty('--bl-gap', gap + 'px');
-      root.style.setProperty('--bl-side', sidebar + 'px');
-      root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
+      const narrow = matchMedia('(max-width: 1040px)').matches;
+      setProp('--bl-width', (narrow ? available : video + gap + sidebar) + 'px');
+      setProp('--bl-gap', gap + 'px');
+      setProp('--bl-side', sidebar + 'px');
+      setProp('--bl-height',Math.max(430,h) + 'px');
       alignWidgets();
     }
     let activeComments, commentFrame = 0, needsThreadScan = false;
@@ -819,6 +880,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       currentPart = part;
       move(find('.up-panel-container'),left);
       const desc = find('.video-desc-container');
+      if (desc !== description) {
+        infoObserver.disconnect();
+        description = desc;
+        if (desc) infoObserver.observe(desc,{subtree:true,childList:true,characterData:true});
+      }
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
       tab = pinnedTab || (body && body !== '-' ? 'info' : 'comments');
@@ -841,7 +907,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     on(window,'resize',resize);
     resize();
     return {
-      root, player, left, side, sync, syncComments,
+      root, player, left, side, sync, syncComments, intact,
+      // 仅跳过仍在预期位置的节点。原生回调同步产生的其他变化仍需处理。
+      placed(node) {
+        return node.isConnected && (owned.has(node) || moves.get(node)?.parent === node.parentNode);
+      },
       applyPodDefault() {
         manualPod = undefined;
         if (!pod || queue) return;
@@ -850,6 +920,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       },
       destroy() {
         if (commentFrame) cancelAnimationFrame(commentFrame);
+        if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
         geometry.disconnect();
         infoObserver.disconnect();
@@ -857,12 +928,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         commentObserver.disconnect();
         dirtyComments.clear();
         pendingComments.clear();
-        for (const [el,{anchor,parent}] of [...moves].reverse()) {
-          // 右栏被替换时，其中的简介等仍有原位可归还。站点主动移除的节点不复活。
-          if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
-          anchor.remove();
-        }
-        for (const el of owned.reverse()) el.remove();
+        followObserver.disconnect();
+        for (const [el, entry] of [...moves].reverse()) restore(el, entry);
+        for (const el of [...owned].reverse()) el.remove();
+        owned.clear();
         queue?.removeAttribute('data-bl-open');
         pod?.removeAttribute('data-bl-open');
         side.removeAttribute('data-bl-side');
@@ -871,8 +940,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         root.removeAttribute('data-bl-layout');
         root.removeAttribute('data-bl-show-send');
         root.removeAttribute('data-bl-comments');
-        for (const key of ['width','side','gap','height','x','y','send-width',
-          'comments-top','comments-left','comments-width','comments-height']) root.style.removeProperty('--bl-' + key);
+        document.body.removeAttribute('data-bl-active');
+        for (const key of props) root.style.removeProperty(key);
+        props.clear();
       }
     };
   }
@@ -893,8 +963,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
   registerPodMenu();
 
+  let lastURL = location.href;
   function update() {
     frame = 0;
+    lastURL = location.href;
     const root = document.querySelector('#mirror-vdcon');
     const player = root?.querySelector('#playerWrap .bpx-player-container');
     const left = root?.querySelector('.left-container,.playlist-container--left');
@@ -903,7 +975,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     const supported = /^\/(?:video\/(?:BV|av)|list\/|watchlater\/|medialist\/play\/)/i.test(location.pathname)
       && left && side && ['normal','mini'].includes(player?.dataset.screen) && !document.fullscreenElement
       && root.querySelector('.video-info-container');
-    if (layout && (!supported || layout.root !== root || layout.player !== player || layout.side !== side || layout.left !== left)) {
+    if (layout && (!supported || layout.root !== root || layout.player !== player ||
+      layout.side !== side || layout.left !== left || !layout.intact())) {
       layout.destroy();
       layout = null;
     }
@@ -918,18 +991,22 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
+  function hasElement(nodes) {
+    for (const n of nodes) if (n.nodeType === 1 && !layout?.placed(n)) return true;
+    return false;
+  }
   // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时。
   const observer = new MutationObserver(records => {
     if (records.some(r => r.type === 'attributes' ||
       (r.target.nodeType === 1 && !r.target.closest('.bpx-player-video-area,.bpx-player-auxiliary,.bpx-player-tooltip-area') &&
-        [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1)))) schedule();
+        (hasElement(r.addedNodes) || hasElement(r.removedNodes))))) schedule();
   });
   observer.observe(document.body,{subtree:true,childList:true,attributes:true,
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
+  window.navigation?.addEventListener('currententrychange',schedule);
   // 评论计数与后续加载的回复位于多层 Shadow DOM 内，页面观察器收不到这些变化。
-  let lastURL = location.href;
   setInterval(() => {
     if (document.hidden) return;
     if (lastURL !== location.href) {

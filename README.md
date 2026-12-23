@@ -35,13 +35,17 @@
 
 此前在隔离的 Chrome 环境中检查过公开视频、多 P、合集和公开播单。个人稍后再看、私人收藏夹、画中画及登录后的发送弹幕、评论、三连、关注、充电、添加或移除稍后再看仍需在实际账号环境确认。B 站若更新组件或进行页面分组测试，部分入口可能不同。
 
+建议使用 Chrome、Edge 等 Chromium 内核桌面浏览器。评论区的样式依赖 `:host-context()`。要让油猴菜单在原处更新勾选状态，需要 Tampermonkey 5.0 或更高版本支持的 [菜单 ID 选项](https://www.tampermonkey.net/documentation.php?locale=zh&q=GM_registerMenuCommand)。
+
 ## 反馈与贡献
 
 遇到布局问题，请先[查看已有问题](https://github.com/baozi-jpg/bilibili-layout/issues)。提交反馈时请附上可公开访问的示例、复现步骤和版本信息，截图前遮住账号等个人信息。
 
 欢迎提交 Pull Request。脚本无需构建。修改后可运行 `node --check BiliBili-Layout.user.js` 检查语法，再用油猴加载修改后的脚本，验证受影响的页面和播放模式。在 PR 中说明改动原因和实际测试结果。
 
-本机已安装 Chrome 且 Node.js 能加载 `playwright` 时，运行 `node --test tests/layout.test.cjs` 可执行离线回归测试。测试使用独立浏览器上下文和本地模拟页面，覆盖选集定位、播单切换、播放模式、键盘操作、弹幕尺寸和组件重建。使用脚本本身无需安装这些测试工具。
+Node.js 能加载 `playwright` 时，运行 `node --test tests/layout.test.cjs` 可执行离线回归测试。默认优先启动系统 Chrome，启动失败时回退到 Playwright 配套的 Chromium（需先运行 `npx playwright install chromium`）。可用环境变量 `BROWSER_CHANNEL` 指定浏览器通道，设为空字符串则直接使用配套的 Chromium。
+
+测试使用独立浏览器上下文和本地模拟页面，覆盖选集定位、播单切换、播放模式、键盘操作、弹幕尺寸和组件重建。使用脚本本身无需安装这些测试工具。
 
 ## 许可
 

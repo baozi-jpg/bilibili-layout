@@ -6,7 +6,16 @@ const { chromium } = require('playwright');
 
 let browser;
 before(async () => {
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome' });
+  const channel = process.env.BROWSER_CHANNEL;
+  if (channel !== undefined) {
+    browser = await chromium.launch(channel ? { channel } : {});
+    return;
+  }
+  try {
+    browser = await chromium.launch({ channel: 'chrome' });
+  } catch {
+    browser = await chromium.launch();
+  }
 });
 after(async () => browser?.close());
 
@@ -33,7 +42,7 @@ const queue = `
     </div></div>
   </div>`;
 
-async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
+async function fixture(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   t.after(() => page.close());
   const errors = [];
@@ -42,7 +51,7 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
   page.setDefaultTimeout(2500);
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
     <!doctype html><meta charset="utf-8">
-    <div id="mirror-vdcon">
+    <div id="app"><div id="mirror-vdcon">
       <div class="left-container">
         <div id="playerWrap"><div class="bpx-player-container" data-screen="normal">
           <div class="bpx-player-sending-area">发送</div>
@@ -56,14 +65,23 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
       <div class="right-container-inner">${sidebar}
         <div id="danmukuBox"><div style="height:300px">弹幕列表</div></div>
       </div>
-    </div>` }));
+    </div></div>` }));
   await page.goto('https://layout.test/' + path);
   await page.evaluate(() => {
     window.GM_getValue = (_, value) => value;
     window.GM_setValue = () => {};
     window.GM_registerMenuCommand = (_, fn) => { window.toggleDefault = fn; return 1; };
   });
-  await page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+  return page;
+}
+
+function loadScript(page) {
+  return page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+}
+
+async function setup(t, sidebar, path) {
+  const page = await fixture(t, sidebar, path);
+  await loadScript(page);
   await page.waitForSelector('.bl-tabs');
   return page;
 }
@@ -312,6 +330,326 @@ test('切分 P 时简介临时清空仍保留默认简介，换到无正文的�
   });
   await settle(page);
   assert.equal(await page.isVisible('#commentapp'), true);
+});
+
+test('切到弹幕标签时自动展开折叠的弹幕列表，且不重复触发点击', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    window.__dmClicks = 0;
+    const box = document.querySelector('#danmukuBox');
+    box.innerHTML = '<div class="bui-collapse-wrap bui-collapse-wrap-folded"><div class="bui-collapse-header">弹幕列表</div></div>';
+    const header = box.querySelector('.bui-collapse-header');
+    header.addEventListener('click', () => {
+      window.__dmClicks++;
+      header.closest('.bui-collapse-wrap').classList.remove('bui-collapse-wrap-folded');
+    });
+  });
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+  await page.click('#bl-tab-info');
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+});
+
+test('窗口缩放时遵守最小右栏宽度并在不超过 1040px 时切换单栏堆叠', async t => {
+  const page = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 520 });
+  await settle(page);
+  const shortLayout = await page.evaluate(() => {
+    const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
+    const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
+    return { sideWidth: Math.round(side.width), sideRightOfLeft: side.left >= left.right - 1 };
+  });
+  assert.ok(shortLayout.sideWidth >= 320);
+  assert.equal(shortLayout.sideRightOfLeft, true);
+
+  for (const width of [1040, 1041]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settle(page);
+    const stacked = await page.evaluate(() => {
+      const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
+      const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
+      return side.top >= left.bottom - 1;
+    });
+    assert.equal(stacked, width === 1040);
+  }
+});
+
+test('SSR 标记或空关注按钮存在时暂缓挂载，水合完成后正常启用', async t => {
+  const page = await fixture(t);
+  await page.locator('#app').evaluate(app => app.setAttribute('data-server-rendered', 'true'));
+  await loadScript(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+
+  await page.evaluate(() => {
+    const root = document.getElementById('mirror-vdcon');
+    document.getElementById('app').removeAttribute('data-server-rendered');
+    root.insertAdjacentHTML('beforeend', '<div class="upinfo-btn-panel"><div class="follow-btn"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+
+  await page.evaluate(() => {
+    document.querySelector('.follow-btn').innerHTML = '<span class="follow-btn-inner">关注</span>';
+  });
+  await page.waitForSelector('.bl-tabs');
+  assert.equal(await page.locator('.bl-tabs').count(), 1);
+});
+
+test('工具栏辅助入口移入更多菜单，退出普通模式后全部还原', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div class="old-charge-btn">充电</div></div>
+      <div class="video-toolbar-container">
+        <div class="video-toolbar-right">
+          <div class="video-note">笔记</div>
+          <div class="video-complaint">举报</div>
+          <div class="video-watchlater">稍后再看</div>
+          <div class="video-tool-more"><span class="video-tool-more-icon" aria-describedby="more-pop"></span></div>
+        </div>
+      </div>`);
+    document.body.insertAdjacentHTML('beforeend', '<div id="more-pop"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  const movedClasses = await page.evaluate(() =>
+    [...document.querySelectorAll('#more-pop .video-tool-more-dropdown > *')].map(el => el.className));
+  assert.deepEqual(movedClasses, ['video-note', 'video-complaint', 'old-charge-btn', 'video-watchlater']);
+
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.video-toolbar-right > .video-note').count(), 1);
+  assert.equal(await page.locator('.video-toolbar-right > .video-complaint').count(), 1);
+  assert.equal(await page.locator('.video-toolbar-right > .video-watchlater').count(), 1);
+  assert.equal(await page.locator('.up-panel-container > .old-charge-btn').count(), 1);
+});
+
+test('更多菜单弹窗重建时保留移入的工具栏按钮，退出普通模式可还原', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="video-toolbar-container">
+        <div class="video-toolbar-right">
+          <div class="video-watchlater">稍后再看</div>
+          <div class="video-tool-more"><span class="video-tool-more-icon" aria-describedby="pop-1"></span></div>
+        </div>
+      </div>`);
+    document.body.insertAdjacentHTML('beforeend', '<div id="pop-1"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('#pop-1 .video-watchlater').count(), 1);
+  const watch = await page.locator('#pop-1 .video-watchlater').elementHandle();
+  await page.evaluate(() => {
+    // 旧弹窗在退出动画结束前仍然连接在文档中。
+    document.getElementById('pop-1').hidden = true;
+    document.body.insertAdjacentHTML('beforeend', '<div id="pop-2"><div class="video-tool-more-dropdown"></div></div>');
+    document.querySelector('.video-tool-more-icon').setAttribute('aria-describedby', 'pop-2');
+  });
+  await settle(page);
+  assert.equal(await watch.evaluate(el => !!el.closest('#pop-2')), true);
+  await page.evaluate(() => {
+    document.getElementById('pop-2').remove();
+    document.body.insertAdjacentHTML('beforeend', '<div id="pop-2"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await watch.evaluate(el => el === document.querySelector('#pop-2 .video-watchlater')), true);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.video-toolbar-right > .video-watchlater').count(), 1);
+});
+
+test('弹幕标签下合集分组弹窗撑高右栏上方时，发送栏保持对齐', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await page.evaluate(() => {
+    const header = document.querySelector('.video-pod__header');
+    header.insertAdjacentHTML('beforeend',
+      '<div class="video-pod__slide"><div class="pod-slide-more-panel" style="display:none;height:120px">分组</div></div>');
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    const slide = document.querySelector('.video-pod__slide');
+    slide.classList.add('popup-visible');
+    slide.querySelector('.pod-slide-more-panel').style.display = 'block';
+  });
+  await settle(page);
+  const delta = await page.evaluate(() => {
+    const slot = document.querySelector('.bl-send-slot').getBoundingClientRect();
+    return Math.abs(slot.top - document.querySelector('.bpx-player-sending-area').getBoundingClientRect().top);
+  });
+  assert.ok(delta < 1);
+});
+
+test('粉丝数仅从 UP 主信息栏未关注按钮提取，不误匹配其他区域且已关注时移除', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const side = document.querySelector('.right-container-inner');
+    side.insertAdjacentHTML('beforeend',
+      '<div class="recommend-list-container"><span class="follow-btn-inner">关注 999万</span></div>');
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div class="up-info-container">
+        <div class="up-info--right">
+          <div class="up-info__detail"><div class="up-name">测试UP</div></div>
+          <div class="upinfo-btn-panel"><div class="follow-btn not-follow"><span class="follow-btn-inner">关注 12.3万</span></div></div>
+        </div>
+      </div></div>`);
+  });
+  await settle(page);
+  assert.equal(await page.innerText('.up-info__detail .bl-fans'), '12.3万 粉丝');
+  await page.locator('.up-info-container .follow-btn').evaluate(btn => btn.classList.remove('not-follow'));
+  await settle(page);
+  assert.equal(await page.locator('.up-info__detail .bl-fans').count(), 0);
+});
+
+test('UP 主关注按钮只更新文本时同步粉丝数', async t => {
+  const page = await setup(t);
+  await page.locator('.left-container').evaluate(left => left.insertAdjacentHTML('beforeend', `
+    <div class="up-panel-container"><div class="up-info-container">
+      <div class="up-info__detail"></div>
+      <div class="follow-btn not-follow"><span class="follow-btn-inner">关注 123</span></div>
+    </div></div>`));
+  await settle(page);
+  const label = page.locator('.follow-btn-inner');
+  await label.evaluate(el => { el.firstChild.data = '关注 235'; });
+  await settle(page);
+  assert.equal(await page.innerText('.bl-fans'), '235 粉丝');
+});
+
+test('moveBefore 不可用时仍能迁移和还原原生节点', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    Element.prototype.moveBefore = () => { throw new DOMException('unsupported', 'HierarchyRequestError'); };
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<div class="video-tag-container">视频标签</div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.bl-extras .video-tag-container').count(), 1);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.left-container > .video-tag-container').count(), 1);
+});
+
+test('挂载和退出时同步切换 body[data-bl-active] 并应用更多菜单样式', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend',
+      '<div class="video-tool-more-dropdown"><div class="video-watchlater">稍后再看</div></div>');
+  });
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-bl-active')), true);
+  assert.equal(await page.locator('.video-tool-more-dropdown').evaluate(el => getComputedStyle(el).display), 'flex');
+  await screen(page, 'wide');
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-bl-active')), false);
+  assert.notEqual(await page.locator('.video-tool-more-dropdown').evaluate(el => getComputedStyle(el).display), 'flex');
+});
+
+test('SPA pushState 切换视频时无需等待轮询或 popstate 即可更新状态', async t => {
+  const page = await setup(t, queue);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.isVisible('.action-list-body'), false);
+  await page.evaluate(() => history.pushState(null, '', '?bvid=BV2'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  assert.equal(await page.isVisible('.bl-panel:not([hidden])'), false);
+});
+
+test('自动展开弹幕时保留站点同步发出的播放模式变化', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await page.evaluate(() => {
+    const box = document.querySelector('#danmukuBox');
+    box.innerHTML = '<div class="bui-collapse-wrap-folded"><div class="bui-collapse-header">弹幕列表</div></div>';
+    box.querySelector('.bui-collapse-header').onclick = () => {
+      document.querySelector('.bpx-player-container').dataset.screen = 'wide';
+    };
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+  assert.equal(await page.locator('.right-container-inner > #danmukuBox').count(), 1);
+});
+
+test('移动原生节点时保留其同步触发的简介和页面结构变化', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    customElements.define('test-tag', class extends HTMLElement {
+      connectedCallback() {
+        if (!this.closest('.bl-extras')) return;
+        document.querySelector('.basic-desc-info').firstChild.data = '-';
+        document.querySelector('.video-info-detail-list:not(.bl-meta)').insertAdjacentHTML('beforeend', '<span class="dm">新弹幕数</span>');
+      }
+      connectedMoveCallback() { this.connectedCallback(); }
+    });
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<test-tag class="video-tag-container"></test-tag>');
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.deepEqual(await page.locator('.bl-meta .dm').allTextContents(), ['新弹幕数']);
+});
+
+test('站点重写行内样式后，即使窗口尺寸未变也能恢复布局变量', async t => {
+  const page = await setup(t);
+  const width = await page.evaluate(() => {
+    const root = document.querySelector('[data-bl-layout]');
+    const width = root.style.getPropertyValue('--bl-width');
+    root.style.cssText = 'color: red';
+    dispatchEvent(new Event('resize'));
+    return width;
+  });
+  assert.ok(width);
+  assert.equal(await page.locator('[data-bl-layout]').evaluate(el => el.style.getPropertyValue('--bl-width')), width);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('#mirror-vdcon').evaluate(el => el.style.color), 'red');
+});
+
+test('站点复用已卸载的合集时不遗留失效的折叠按钮', async t => {
+  const page = await setup(t);
+  const original = await page.locator('.video-pod').elementHandle();
+  await original.evaluate(el => el.remove());
+  await settle(page);
+  await screen(page, 'wide');
+  await original.evaluate(el => document.querySelector('.right-container-inner').append(el));
+  assert.equal(await page.locator('.bl-fold').count(), 0);
+  await screen(page, 'normal');
+  await page.click('.bl-fold');
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+});
+
+test('站点保留右栏容器但重建内容时恢复唯一的详情面板', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-comments');
+  await page.locator('.right-container-inner').evaluate(side => side.replaceChildren());
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 1);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.deepEqual(await page.locator('#bl-panel-info .basic-desc-info').allTextContents(), ['正文']);
+  assert.deepEqual(await page.locator('.bl-meta .view').allTextContents(), ['旧播放量']);
+});
+
+test('脚本移动节点不触发第二次同步，同一帧中的滚动只对齐一次', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  await page.evaluate(() => {
+    window.renders = 0;
+    new MutationObserver(() => window.renders++).observe(document.getElementById('bl-tab-info'), {attributeFilter:['aria-selected']});
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<div class="video-tag-container">新标签</div>');
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-extras .video-tag-container').count(), 1);
+  assert.ok(await page.evaluate(() => window.renders <= 1));
+  await page.evaluate(() => {
+    const slot = document.querySelector('.bl-send-slot');
+    const measure = slot.getBoundingClientRect.bind(slot);
+    window.reads = 0;
+    slot.getBoundingClientRect = () => { window.reads++; return measure(); };
+    for (let i = 0; i < 5; i++) dispatchEvent(new Event('scroll'));
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.reads), 1);
 });
 
 async function setupComments(t) {
