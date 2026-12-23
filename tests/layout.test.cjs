@@ -336,3 +336,66 @@ test('SPA pushState 切换视频时无需等待轮询或 popstate 即可更新�
   assert.equal(await page.isVisible('.action-list-body'), true);
   assert.equal(await page.isVisible('.bl-panel:not([hidden])'), false);
 });
+
+test('自动展开弹幕时保留站点同步发出的播放模式变化', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await page.evaluate(() => {
+    const box = document.querySelector('#danmukuBox');
+    box.innerHTML = '<div class="bui-collapse-wrap-folded"><div class="bui-collapse-header">弹幕列表</div></div>';
+    box.querySelector('.bui-collapse-header').onclick = () => {
+      document.querySelector('.bpx-player-container').dataset.screen = 'wide';
+    };
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+  assert.equal(await page.locator('.right-container-inner > #danmukuBox').count(), 1);
+});
+
+test('移动原生节点时保留其同步触发的简介和页面结构变化', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    customElements.define('test-tag', class extends HTMLElement {
+      connectedCallback() {
+        if (!this.closest('.bl-extras')) return;
+        document.querySelector('.basic-desc-info').firstChild.data = '-';
+        document.querySelector('.video-info-detail-list:not(.bl-meta)').insertAdjacentHTML('beforeend', '<span class="dm">新弹幕数</span>');
+      }
+      connectedMoveCallback() { this.connectedCallback(); }
+    });
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<test-tag class="video-tag-container"></test-tag>');
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.deepEqual(await page.locator('.bl-meta .dm').allTextContents(), ['新弹幕数']);
+});
+
+test('站点重写行内样式后，即使窗口尺寸未变也能恢复布局变量', async t => {
+  const page = await setup(t);
+  const width = await page.evaluate(() => {
+    const root = document.querySelector('[data-bl-layout]');
+    const width = root.style.getPropertyValue('--bl-width');
+    root.style.cssText = 'color: red';
+    dispatchEvent(new Event('resize'));
+    return width;
+  });
+  assert.ok(width);
+  assert.equal(await page.locator('[data-bl-layout]').evaluate(el => el.style.getPropertyValue('--bl-width')), width);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('#mirror-vdcon').evaluate(el => el.style.color), 'red');
+});
+
+test('站点复用已卸载的合集时不遗留失效的折叠按钮', async t => {
+  const page = await setup(t);
+  const original = await page.locator('.video-pod').elementHandle();
+  await original.evaluate(el => el.remove());
+  await settle(page);
+  await screen(page, 'wide');
+  await original.evaluate(el => document.querySelector('.right-container-inner').append(el));
+  assert.equal(await page.locator('.bl-fold').count(), 0);
+  await screen(page, 'normal');
+  await page.click('.bl-fold');
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+});
