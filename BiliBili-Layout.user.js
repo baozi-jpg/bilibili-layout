@@ -513,6 +513,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         const scroller = tab === 'comments' ? find('#commentapp') : tab === 'dm' ? find('#danmukuBox') : panels[tab];
         scroller?.scrollTo(0,0);
       }
+      syncComments();
     }
     function select(key) {
       // 站内导航可能先改地址，下一帧才触发布局同步。
@@ -521,7 +522,6 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (open === 'queue') open = '';
       if (queue) manualQueue = open;
       render();
-      if (key === 'comments') syncComments();
       syncDanmaku();
     }
     // 标签和折叠按钮的操作键不能同时触发播放器的快进、暂停或全屏。
@@ -736,21 +736,93 @@ body[data-bl-active] .video-tool-more-dropdown {
       setProp('--bl-height',Math.max(430,h) + 'px');
       alignWidgets();
     }
-    function syncComments() {
+    // 评论区的每层 Shadow DOM 都有独立的变更边界。首次展开时扫描已有楼层，
+    // 此后只处理新增子树，保留对主评和回复的监听以覆盖操作栏单独重建的情况。
+    const actionsTag = 'bili-comment-action-buttons-renderer';
+    const commentSelector = 'bili-comment-thread-renderer,bili-comment-renderer,' +
+      'bili-comment-replies-renderer,bili-comment-reply-renderer,' + actionsTag;
+    const dirtyComments = new Set();
+    const pendingComments = new Set();
+    let activeComments, activeHeader, watchingThreads = false, commentFrame = 0;
+    const commentObserver = new MutationObserver(records => {
+      let changed = false;
+      for (const record of records) {
+        if (!record.target.isConnected) continue;
+        const scope = record.target.getRootNode();
+        // 计数头可以被整个移除，也可能只改动文本节点。
+        if (scope === activeComments || scope === activeHeader) changed = true;
+        if (!watchingThreads || scope === activeHeader) continue;
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1) dirtyComments.add(node);
+        }
+      }
+      if ((changed || dirtyComments.size) && !commentFrame) {
+        commentFrame = requestAnimationFrame(() => {
+          commentFrame = 0;
+          syncComments();
+        });
+      }
+    });
+    function inComments(node) {
+      for (let scope = node.getRootNode(); scope; scope = scope.host?.getRootNode()) {
+        if (scope === activeComments) return true;
+      }
+      return false;
+    }
+    function visitComment(host) {
+      const shadow = host.shadowRoot;
+      if (!shadow) {
+        // attachShadow 本身不会产生子节点变更，只重试尚未挂载的组件。
+        pendingComments.add(host);
+      } else if (host.localName === actionsTag) {
+        styleComment(host);
+      } else {
+        commentObserver.observe(shadow,{subtree:true,childList:true});
+        scanComments(shadow);
+      }
+    }
+    function scanComments(node) {
+      if (node.matches?.(commentSelector)) visitComment(node);
+      for (const host of node.querySelectorAll(commentSelector)) visitComment(host);
+    }
+    function syncComments(retry = false) {
       const comments = find('#commentapp bili-comments')?.shadowRoot;
+      if (comments !== activeComments) {
+        commentObserver.disconnect();
+        dirtyComments.clear();
+        pendingComments.clear();
+        activeComments = comments;
+        activeHeader = undefined;
+        watchingThreads = false;
+        if (comments) commentObserver.observe(comments,{subtree:true,childList:true});
+      }
       const header = comments?.querySelector('bili-comments-header-renderer');
-      const count = header?.shadowRoot?.querySelector('#count')?.textContent.trim();
+      if (header?.shadowRoot !== activeHeader) {
+        activeHeader = header?.shadowRoot;
+        if (activeHeader) commentObserver.observe(activeHeader,{subtree:true,childList:true,characterData:true});
+      }
+      const count = activeHeader?.querySelector('#count')?.textContent.trim();
       const n = Number(count);
       setText(buttons.comments, count ? '评论 ' + (n >= 10000 ? (n / 10000).toFixed(1) + '万' : count) : '评论');
-      if (!comments || panels.comments.hidden) return;
-      styleComment(header);
-      for (const thread of comments.querySelectorAll('bili-comment-thread-renderer')) {
-        const body = thread.shadowRoot;
-        const main = body?.querySelector('bili-comment-renderer');
-        const replies = body?.querySelector('bili-comment-replies-renderer')?.shadowRoot;
-        styleComment(main?.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
-        for (const reply of replies?.querySelectorAll('bili-comment-reply-renderer') || []) {
-          styleComment(reply.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
+      if (!comments) return;
+      if (!panels.comments.hidden) {
+        styleComment(header);
+        if (!watchingThreads) {
+          watchingThreads = true;
+          scanComments(comments);
+        }
+      }
+      for (const node of dirtyComments) {
+        if (inComments(node)) scanComments(node);
+      }
+      dirtyComments.clear();
+      if (retry) {
+        for (const host of pendingComments) {
+          if (!inComments(host)) pendingComments.delete(host);
+          else if (host.shadowRoot) {
+            pendingComments.delete(host);
+            visitComment(host);
+          }
         }
       }
     }
@@ -792,7 +864,6 @@ body[data-bl-active] .video-tool-more-dropdown {
       syncToolbar();
       syncQueues();
       syncDanmaku();
-      syncComments();
     }
     on(window,'resize',resize);
     resize();
@@ -809,11 +880,15 @@ body[data-bl-active] .video-tool-more-dropdown {
         render();
       },
       destroy() {
+        if (commentFrame) cancelAnimationFrame(commentFrame);
         if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
         geometry.disconnect();
         infoObserver.disconnect();
         listObserver.disconnect();
+        commentObserver.disconnect();
+        dirtyComments.clear();
+        pendingComments.clear();
         followObserver.disconnect();
         for (const [el, entry] of [...moves].reverse()) restore(el, entry);
         for (const el of [...owned].reverse()) el.remove();
@@ -892,13 +967,13 @@ body[data-bl-active] .video-tool-more-dropdown {
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
   window.navigation?.addEventListener('currententrychange',schedule);
-  // 评论计数与后续加载的回复位于多层 Shadow DOM 内，页面观察器收不到这些变化。
+  // 兼容缺少 Navigation API 的浏览器，并为延迟挂载的 Shadow DOM 兜底。
   setInterval(() => {
     if (document.hidden) return;
     if (lastURL !== location.href) {
       lastURL = location.href;
       schedule();
-    } else layout?.syncComments();
+    } else layout?.syncComments(true);
   }, 1500);
   schedule();
 })();

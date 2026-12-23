@@ -651,3 +651,165 @@ test('脚本移动节点不触发第二次同步，同一帧中的滚动只对�
   await settle(page);
   assert.equal(await page.evaluate(() => window.reads), 1);
 });
+
+async function setupComments(t) {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    function component(name, ...children) {
+      const el = document.createElement(name);
+      el.attachShadow({mode:'open'}).append(...children);
+      return el;
+    }
+    function makeActions() {
+      const el = component('bili-comment-action-buttons-renderer');
+      el.shadowRoot.innerHTML = '<div id="pubdate">1小时前</div><button id="like">赞</button>';
+      return el;
+    }
+    const makeReply = () => component('bili-comment-reply-renderer', makeActions());
+    const makeThread = () => component('bili-comment-thread-renderer',
+      component('bili-comment-renderer', makeActions()),
+      component('bili-comment-replies-renderer', makeReply()));
+    const header = component('bili-comments-header-renderer');
+    header.shadowRoot.innerHTML = '<span id="count">88</span>';
+    const feed = document.createElement('div');
+    feed.append(makeThread());
+    const host = document.querySelector('#commentapp bili-comments');
+    host.attachShadow({mode:'open'}).append(header, feed);
+    const main = feed.firstChild.shadowRoot.firstChild.shadowRoot;
+    const replies = feed.firstChild.shadowRoot.lastChild.shadowRoot;
+    const reply = replies.firstChild.shadowRoot;
+    Object.assign(window, {makeActions, makeThread, makeReply, feed, header, main, replies, reply});
+  });
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
+  return page;
+}
+
+test('评论计数与动态加载的楼层、回复无需等待轮询即可更新', async t => {
+  const page = await setupComments(t);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 88');
+  await page.evaluate(() => { header.shadowRoot.querySelector('#count').textContent = '12345'; });
+  await settle(page);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 1.2万');
+  assert.equal(await page.evaluate(() => main.firstChild.shadowRoot.adoptedStyleSheets.length), 0);
+
+  await page.click('#bl-tab-comments');
+  assert.deepEqual(await page.evaluate(() => [header, main.firstChild, reply.firstChild]
+    .map(el => el.shadowRoot.adoptedStyleSheets.length)), [1, 1, 1]);
+  assert.equal(await page.evaluate(() =>
+    getComputedStyle(main.firstChild.shadowRoot.querySelector('#pubdate')).flexBasis), '100%');
+
+  await page.evaluate(() => {
+    feed.append(makeThread());
+    replies.append(makeReply());
+  });
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() =>
+    [feed.lastChild.shadowRoot.firstChild, replies.lastChild]
+      .map(el => el.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length)), [1, 1]);
+});
+
+test('评论数支持文本节点更新，移除计数头后立即清空旧数字', async t => {
+  const page = await setupComments(t);
+  await page.evaluate(() => { header.shadowRoot.querySelector('#count').firstChild.data = '99'; });
+  await settle(page);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 99');
+  await page.evaluate(() => header.remove());
+  await settle(page);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论');
+});
+
+test('已有楼层和回复单独重建操作栏时重新注入样式且不重复', async t => {
+  const page = await setupComments(t);
+  await page.click('#bl-tab-comments');
+  await page.evaluate(() => {
+    main.replaceChildren(makeActions());
+    const wrapper = document.createElement('div');
+    wrapper.append(makeActions());
+    reply.replaceChildren(wrapper);
+  });
+  await settle(page);
+  const styles = () => page.evaluate(() => [main, reply].map(sr =>
+    sr.querySelector('bili-comment-action-buttons-renderer').shadowRoot.adoptedStyleSheets.length));
+  assert.deepEqual(await styles(), [1, 1]);
+  await page.click('#bl-tab-info');
+  await page.evaluate(() => { main.replaceChildren(makeActions()); });
+  await settle(page);
+  await page.click('#bl-tab-comments');
+  await settle(page);
+  assert.deepEqual(await styles(), [1, 1]);
+});
+
+test('组件复用后仍监听新增的回复，退出布局即停止处理', async t => {
+  const page = await setupComments(t);
+  await page.click('#bl-tab-comments');
+  await page.evaluate(() => {
+    const old = document.querySelector('bili-comments');
+    const next = document.createElement('bili-comments');
+    next.attachShadow({mode:'open'}).append(header, feed);
+    old.replaceWith(next);
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    main.replaceChildren(makeActions());
+    replies.append(makeReply());
+  });
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => [main, replies.lastChild.shadowRoot]
+    .map(sr => sr.firstChild.shadowRoot.adoptedStyleSheets.length)), [1, 1]);
+  await screen(page, 'wide');
+  await page.evaluate(() => { replies.append(makeReply()); });
+  await settle(page);
+  assert.equal(await page.evaluate(() =>
+    replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 0);
+  await screen(page, 'normal');
+  assert.equal(await page.evaluate(() =>
+    replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+});
+
+test('长评论列表只在首次打开时全量扫描，新增回复和普通页面变化不重扫', async t => {
+  const page = await setupComments(t);
+  await page.evaluate(() => {
+    for (let i = 0; i < 100; i++) feed.append(makeThread());
+    const root = feed.getRootNode();
+    const query = root.querySelectorAll.bind(root);
+    window.scans = 0;
+    root.querySelectorAll = selector => {
+      if (selector.includes('bili-comment-thread-renderer')) window.scans++;
+      return query(selector);
+    };
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => scans), 0);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() => scans), 1);
+  await page.evaluate(() => {
+    replies.append(makeReply());
+    document.body.append(document.createElement('i'));
+  });
+  await settle(page);
+  await page.click('#bl-tab-info');
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() => scans), 1);
+  assert.equal(await page.evaluate(() =>
+    replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+});
+
+test('延迟挂载的操作栏补上样式，移出评论区的组件不再处理', async t => {
+  const page = await setupComments(t);
+  await page.click('#bl-tab-comments');
+  await page.evaluate(() => {
+    window.late = document.createElement('bili-comment-action-buttons-renderer');
+    window.removed = document.createElement('bili-comment-action-buttons-renderer');
+    main.replaceChildren(late);
+    reply.replaceChildren(removed);
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    document.body.append(removed);
+    removed.attachShadow({mode:'open'});
+    late.attachShadow({mode:'open'});
+  });
+  await page.waitForFunction(() => late.shadowRoot.adoptedStyleSheets.length === 1, null, {timeout:4500});
+  assert.equal(await page.evaluate(() => removed.shadowRoot.adoptedStyleSheets.length), 0);
+});
