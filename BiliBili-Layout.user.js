@@ -413,12 +413,13 @@ body[data-bl-active] .video-tool-more-dropdown {
     const find = selector => root.querySelector(selector);
     const moves = new Map();
     const owned = new Set();
-    const props = new Map();
+    const props = new Set();
     const events = new AbortController();
     const on = (el, type, callback, options) => el.addEventListener(type, callback, {signal:events.signal, ...options});
     function setProp(name, value) {
-      if (props.get(name) === value) return;
-      props.set(name, value);
+      // 站点可能覆盖整个 style，直接比较当前行内值，不另存一份可能过期的副本。
+      if (root.style.getPropertyValue(name) === value) return;
+      props.add(name);
       root.style.setProperty(name, value);
     }
     function add(parent, className, text = '', tag = 'div') {
@@ -453,9 +454,16 @@ body[data-bl-active] .video-tool-more-dropdown {
         }
         restore(el, entry);
       }
+    }
+    function intact() {
       for (const el of owned) {
-        if (!el.isConnected) owned.delete(el);
+        if (el.isConnected) continue;
+        // 原生组件可能复用，移除其旧按钮和计数。固定面板被清空时则整组重建。
+        if (!el.matches('.bl-fold,.bl-fans')) return false;
+        el.remove();
+        owned.delete(el);
       }
+      return true;
     }
     document.body.setAttribute('data-bl-active','');
     root.setAttribute('data-bl-layout','');
@@ -545,8 +553,8 @@ body[data-bl-active] .video-tool-more-dropdown {
     }
     const extras = add(panels.info,'bl-extras');
     // 正文可能只更新文本节点，页面级观察器会忽略这类变化。
+    let description;
     const infoObserver = new MutationObserver(schedule);
-    infoObserver.observe(panels.info,{subtree:true,childList:true,characterData:true});
     // 评论组件断开连接会清除内部观察器，播放器也要异步查找发送栏。
     // 这两个组件只调整显示位置，始终保留原始父节点。
     const slot = add(panels.dm,'bl-send-slot');
@@ -578,7 +586,8 @@ body[data-bl-active] .video-tool-more-dropdown {
     }
     let scrollFrame = 0;
     function scheduleSendingBar() {
-      if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
+      if (panels.dm.hidden || scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
         scrollFrame = 0;
         alignSendingBar();
       });
@@ -761,6 +770,11 @@ body[data-bl-active] .video-tool-more-dropdown {
       currentPart = part;
       move(find('.up-panel-container'),left);
       const desc = find('.video-desc-container');
+      if (desc !== description) {
+        infoObserver.disconnect();
+        description = desc;
+        if (desc) infoObserver.observe(desc,{subtree:true,childList:true,characterData:true});
+      }
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
       tab = pinnedTab || (body && body !== '-' ? 'info' : 'comments');
@@ -783,9 +797,10 @@ body[data-bl-active] .video-tool-more-dropdown {
     on(window,'resize',resize);
     resize();
     return {
-      root, player, left, side, sync, syncComments,
-      drain() {
-        infoObserver.takeRecords();
+      root, player, left, side, sync, syncComments, intact,
+      // 仅跳过仍在预期位置的节点。原生回调同步产生的其他变化仍需处理。
+      placed(node) {
+        return node.isConnected && (owned.has(node) || moves.get(node)?.parent === node.parentNode);
       },
       applyPodDefault() {
         manualPod = undefined;
@@ -812,7 +827,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         root.removeAttribute('data-bl-show-send');
         root.removeAttribute('data-bl-comments');
         document.body.removeAttribute('data-bl-active');
-        for (const key of props.keys()) root.style.removeProperty(key);
+        for (const key of props) root.style.removeProperty(key);
         props.clear();
       }
     };
@@ -846,29 +861,24 @@ body[data-bl-active] .video-tool-more-dropdown {
     const supported = /^\/(?:video\/(?:BV|av)|list\/|watchlater\/|medialist\/play\/)/i.test(location.pathname)
       && left && side && ['normal','mini'].includes(player?.dataset.screen) && !document.fullscreenElement
       && root.querySelector('.video-info-container');
-    if (layout && (!supported || layout.root !== root || layout.player !== player || layout.side !== side || layout.left !== left)) {
+    if (layout && (!supported || layout.root !== root || layout.player !== player ||
+      layout.side !== side || layout.left !== left || !layout.intact())) {
       layout.destroy();
       layout = null;
     }
-    if (!supported) {
-      observer.takeRecords();
-      return;
-    }
+    if (!supported) return;
     // SSR 首屏也有播放器。等站点完成组件挂载，再重排节点，避免破坏 Vue 水合。
     if (!layout && (root.closest('[data-server-rendered]') ||
       !root.querySelector('.video-tool-more-icon[aria-describedby],bili-comments') ||
       root.querySelector('.upinfo-btn-panel > .follow-btn:empty'))) return;
     layout ??= mount(root,left,side,player);
     layout.sync();
-    // 丢弃本轮同步自身引起的变更记录，避免立即再触发一帧重排。
-    layout.drain();
-    observer.takeRecords();
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
   function hasElement(nodes) {
-    for (const n of nodes) if (n.nodeType === 1) return true;
+    for (const n of nodes) if (n.nodeType === 1 && !layout?.placed(n)) return true;
     return false;
   }
   // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时。

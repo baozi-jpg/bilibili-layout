@@ -616,3 +616,38 @@ test('站点复用已卸载的合集时不遗留失效的折叠按钮', async t 
   await page.click('.bl-fold');
   assert.equal(await page.isVisible('.video-pod__body'), true);
 });
+
+test('站点保留右栏容器但重建内容时恢复唯一的详情面板', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-comments');
+  await page.locator('.right-container-inner').evaluate(side => side.replaceChildren());
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 1);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.deepEqual(await page.locator('#bl-panel-info .basic-desc-info').allTextContents(), ['正文']);
+  assert.deepEqual(await page.locator('.bl-meta .view').allTextContents(), ['旧播放量']);
+});
+
+test('脚本移动节点不触发第二次同步，同一帧中的滚动只对齐一次', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  await page.evaluate(() => {
+    window.renders = 0;
+    new MutationObserver(() => window.renders++).observe(document.getElementById('bl-tab-info'), {attributeFilter:['aria-selected']});
+    document.querySelector('.left-container').insertAdjacentHTML('beforeend', '<div class="video-tag-container">新标签</div>');
+  });
+  await settle(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-extras .video-tag-container').count(), 1);
+  assert.ok(await page.evaluate(() => window.renders <= 1));
+  await page.evaluate(() => {
+    const slot = document.querySelector('.bl-send-slot');
+    const measure = slot.getBoundingClientRect.bind(slot);
+    window.reads = 0;
+    slot.getBoundingClientRect = () => { window.reads++; return measure(); };
+    for (let i = 0; i < 5; i++) dispatchEvent(new Event('scroll'));
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.reads), 1);
+});
