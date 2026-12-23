@@ -313,3 +313,87 @@ test('切分 P 时简介临时清空仍保留默认简介，换到无正文的�
   await settle(page);
   assert.equal(await page.isVisible('#commentapp'), true);
 });
+
+test('评论计数与动态加载的评论/回复无需等待轮询即刻注入样式', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    function makeActions() {
+      const el = document.createElement('bili-comment-action-buttons-renderer');
+      el.attachShadow({ mode: 'open' }).innerHTML = '<div id="pubdate">1小时前</div><button id="like">赞</button>';
+      return el;
+    }
+    function makeReply() {
+      const el = document.createElement('bili-comment-reply-renderer');
+      el.attachShadow({ mode: 'open' }).append(makeActions());
+      return el;
+    }
+    function makeThread() {
+      const thread = document.createElement('bili-comment-thread-renderer');
+      const sr = thread.attachShadow({ mode: 'open' });
+      const main = document.createElement('bili-comment-renderer');
+      main.attachShadow({ mode: 'open' }).append(makeActions());
+      const replies = document.createElement('bili-comment-replies-renderer');
+      replies.attachShadow({ mode: 'open' }).append(makeReply());
+      sr.append(main, replies);
+      return thread;
+    }
+    window.__makeThread = makeThread;
+    window.__makeReply = makeReply;
+    const host = document.querySelector('#commentapp bili-comments');
+    const sr = host.attachShadow({ mode: 'open' });
+    const header = document.createElement('bili-comments-header-renderer');
+    header.attachShadow({ mode: 'open' }).innerHTML = '<span id="count">88</span>';
+    const feed = document.createElement('div');
+    feed.id = 'feed';
+    feed.append(makeThread());
+    sr.append(header, feed);
+    // 触发一次普通 DOM 变化让初次挂载的 ShadowRoot 进入观察。
+    document.body.append(document.createElement('i'));
+  });
+  await settle(page);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 88');
+
+  // 即使评论标签隐藏，#count 文本更新也应立刻反映在标签上。
+  await page.evaluate(() => {
+    const header = document.querySelector('#commentapp bili-comments').shadowRoot
+      .querySelector('bili-comments-header-renderer');
+    header.shadowRoot.querySelector('#count').textContent = '12345';
+  });
+  await settle(page);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 1.2万');
+
+  // 切到评论标签后，头部、主评与已有回复均应注入样式表。
+  await page.click('#bl-tab-comments');
+  await settle(page);
+  const initialStyled = await page.evaluate(() => {
+    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
+    const header = sr.querySelector('bili-comments-header-renderer');
+    const thread = sr.querySelector('bili-comment-thread-renderer').shadowRoot;
+    const mainAct = thread.querySelector('bili-comment-renderer').shadowRoot.querySelector('bili-comment-action-buttons-renderer');
+    const replyAct = thread.querySelector('bili-comment-replies-renderer').shadowRoot
+      .querySelector('bili-comment-reply-renderer').shadowRoot.querySelector('bili-comment-action-buttons-renderer');
+    return [header, mainAct, replyAct].every(el => el.shadowRoot.adoptedStyleSheets.length === 1);
+  });
+  assert.equal(initialStyled, true);
+
+  // 动态追加新楼层与新楼中楼回复时，不等待 1.5s 定时器即刻生效。
+  await page.evaluate(() => {
+    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
+    sr.querySelector('#feed').append(window.__makeThread());
+    sr.querySelector('bili-comment-thread-renderer').shadowRoot
+      .querySelector('bili-comment-replies-renderer').shadowRoot.append(window.__makeReply());
+  });
+  await settle(page);
+  const dynamicStyled = await page.evaluate(() => {
+    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
+    const threads = [...sr.querySelectorAll('bili-comment-thread-renderer')];
+    const newMainAct = threads[1].shadowRoot.querySelector('bili-comment-renderer').shadowRoot
+      .querySelector('bili-comment-action-buttons-renderer');
+    const replies = [...threads[0].shadowRoot.querySelector('bili-comment-replies-renderer').shadowRoot
+      .querySelectorAll('bili-comment-reply-renderer')];
+    const newReplyAct = replies[1].shadowRoot.querySelector('bili-comment-action-buttons-renderer');
+    return newMainAct.shadowRoot.adoptedStyleSheets.length === 1 &&
+      newReplyAct.shadowRoot.adoptedStyleSheets.length === 1;
+  });
+  assert.equal(dynamicStyled, true);
+});

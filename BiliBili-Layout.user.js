@@ -382,7 +382,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
 `);
   function styleComment(el) {
     const sheets = el?.shadowRoot?.adoptedStyleSheets;
-    if (sheets && !sheets.includes(commentStyle)) sheets.push(commentStyle);
+    if (!sheets) return false;
+    if (!sheets.includes(commentStyle)) sheets.push(commentStyle);
+    return true;
   }
 
   const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
@@ -675,22 +677,130 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
       alignWidgets();
     }
-    function syncComments() {
-      const comments = find('#commentapp bili-comments')?.shadowRoot;
+    let activeComments, commentFrame = 0, needsThreadScan = false;
+    let observedRoots = new WeakSet();
+    const styledComments = new WeakSet();
+    const dirtyComments = new Set();
+    const pendingComments = new Set();
+    const commentObserver = new MutationObserver(records => {
+      let changed = false;
+      for (const r of records) {
+        if (r.type === 'characterData' || r.target.getRootNode()?.host?.localName === 'bili-comments-header-renderer') {
+          changed = true;
+        }
+        for (const n of r.addedNodes) {
+          if (n.nodeType === 1) {
+            dirtyComments.add(n);
+            changed = true;
+          }
+        }
+      }
+      if (changed && !commentFrame) commentFrame = requestAnimationFrame(() => {
+        commentFrame = 0;
+        syncComments();
+      });
+    });
+    function watchCommentRoot(sr, withText = false) {
+      if (!sr || observedRoots.has(sr)) return;
+      observedRoots.add(sr);
+      commentObserver.observe(sr, withText
+        ? {subtree:true, childList:true, characterData:true}
+        : {subtree:true, childList:true});
+    }
+    function syncCommentHeader(comments) {
       const header = comments?.querySelector('bili-comments-header-renderer');
+      if (header?.shadowRoot) watchCommentRoot(header.shadowRoot, true);
       const count = header?.shadowRoot?.querySelector('#count')?.textContent.trim();
       const n = Number(count);
       setText(buttons.comments, count ? '评论 ' + (n >= 10000 ? (n / 10000).toFixed(1) + '万' : count) : '评论');
-      if (!comments || panels.comments.hidden) return;
-      styleComment(header);
-      for (const thread of comments.querySelectorAll('bili-comment-thread-renderer')) {
-        const body = thread.shadowRoot;
-        const main = body?.querySelector('bili-comment-renderer');
-        const replies = body?.querySelector('bili-comment-replies-renderer')?.shadowRoot;
-        styleComment(main?.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
-        for (const reply of replies?.querySelectorAll('bili-comment-reply-renderer') || []) {
-          styleComment(reply.shadowRoot?.querySelector('bili-comment-action-buttons-renderer'));
+      if (header && !panels.comments.hidden) styleComment(header);
+    }
+    function styleActionHost(host) {
+      if (!host || styledComments.has(host)) return;
+      if (!host.shadowRoot) {
+        pendingComments.add(host);
+        return;
+      }
+      const actions = host.shadowRoot.querySelector('bili-comment-action-buttons-renderer');
+      if (styleComment(actions)) {
+        styledComments.add(host);
+        pendingComments.delete(host);
+      } else {
+        watchCommentRoot(host.shadowRoot);
+        pendingComments.add(host);
+      }
+    }
+    function scanReplies(replies) {
+      if (!replies) return;
+      if (!replies.shadowRoot) {
+        pendingComments.add(replies);
+        return;
+      }
+      watchCommentRoot(replies.shadowRoot);
+      for (const reply of replies.shadowRoot.querySelectorAll('bili-comment-reply-renderer')) {
+        styleActionHost(reply);
+      }
+    }
+    function scanThread(thread) {
+      if (!thread) return;
+      if (!thread.shadowRoot) {
+        pendingComments.add(thread);
+        return;
+      }
+      watchCommentRoot(thread.shadowRoot);
+      styleActionHost(thread.shadowRoot.querySelector('bili-comment-renderer'));
+      scanReplies(thread.shadowRoot.querySelector('bili-comment-replies-renderer'));
+    }
+    function scanCommentTarget(node) {
+      if (!node || !node.isConnected) return;
+      const tag = node.localName;
+      if (tag === 'bili-comment-thread-renderer') { scanThread(node); return; }
+      if (tag === 'bili-comment-renderer' || tag === 'bili-comment-reply-renderer') { styleActionHost(node); return; }
+      if (tag === 'bili-comment-replies-renderer') { scanReplies(node); return; }
+      if (tag === 'bili-comment-action-buttons-renderer') {
+        if (styleComment(node)) {
+          const host = node.getRootNode()?.host;
+          if (host) { styledComments.add(host); pendingComments.delete(host); }
+        } else pendingComments.add(node);
+        return;
+      }
+      for (const thread of node.querySelectorAll?.('bili-comment-thread-renderer') || []) scanThread(thread);
+      for (const main of node.querySelectorAll?.('bili-comment-renderer') || []) styleActionHost(main);
+      for (const replies of node.querySelectorAll?.('bili-comment-replies-renderer') || []) scanReplies(replies);
+      for (const reply of node.querySelectorAll?.('bili-comment-reply-renderer') || []) styleActionHost(reply);
+      for (const actions of node.querySelectorAll?.('bili-comment-action-buttons-renderer') || []) styleComment(actions);
+    }
+    function syncComments() {
+      const comments = find('#commentapp bili-comments')?.shadowRoot;
+      if (comments !== activeComments) {
+        commentObserver.disconnect();
+        observedRoots = new WeakSet();
+        dirtyComments.clear();
+        pendingComments.clear();
+        activeComments = comments;
+        needsThreadScan = !!comments;
+        if (comments) watchCommentRoot(comments);
+      }
+      syncCommentHeader(comments);
+      if (!comments || panels.comments.hidden) {
+        if (dirtyComments.size) {
+          dirtyComments.clear();
+          needsThreadScan = true;
         }
+        return;
+      }
+      if (needsThreadScan) {
+        needsThreadScan = false;
+        dirtyComments.clear();
+        for (const thread of comments.querySelectorAll('bili-comment-thread-renderer')) scanThread(thread);
+      } else if (dirtyComments.size) {
+        const batch = [...dirtyComments];
+        dirtyComments.clear();
+        for (const node of batch) scanCommentTarget(node);
+      }
+      for (const node of [...pendingComments]) {
+        pendingComments.delete(node);
+        if (node.isConnected) scanCommentTarget(node);
       }
     }
     function sync() {
@@ -739,10 +849,14 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         render();
       },
       destroy() {
+        if (commentFrame) cancelAnimationFrame(commentFrame);
         events.abort();
         geometry.disconnect();
         infoObserver.disconnect();
         listObserver.disconnect();
+        commentObserver.disconnect();
+        dirtyComments.clear();
+        pendingComments.clear();
         for (const [el,{anchor,parent}] of [...moves].reverse()) {
           // 右栏被替换时，其中的简介等仍有原位可归还。站点主动移除的节点不复活。
           if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
