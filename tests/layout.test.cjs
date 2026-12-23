@@ -42,7 +42,7 @@ const queue = `
     </div></div>
   </div>`;
 
-async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
+async function fixture(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   t.after(() => page.close());
   const errors = [];
@@ -51,7 +51,7 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
   page.setDefaultTimeout(2500);
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
     <!doctype html><meta charset="utf-8">
-    <div id="mirror-vdcon">
+    <div id="app"><div id="mirror-vdcon">
       <div class="left-container">
         <div id="playerWrap"><div class="bpx-player-container" data-screen="normal">
           <div class="bpx-player-sending-area">发送</div>
@@ -65,14 +65,23 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
       <div class="right-container-inner">${sidebar}
         <div id="danmukuBox"><div style="height:300px">弹幕列表</div></div>
       </div>
-    </div>` }));
+    </div></div>` }));
   await page.goto('https://layout.test/' + path);
   await page.evaluate(() => {
     window.GM_getValue = (_, value) => value;
     window.GM_setValue = () => {};
     window.GM_registerMenuCommand = (_, fn) => { window.toggleDefault = fn; return 1; };
   });
-  await page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+  return page;
+}
+
+function loadScript(page) {
+  return page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+}
+
+async function setup(t, sidebar, path) {
+  const page = await fixture(t, sidebar, path);
+  await loadScript(page);
   await page.waitForSelector('.bl-tabs');
   return page;
 }
@@ -356,47 +365,30 @@ test('窗口缩放时遵守最小右栏宽度并在不超过 1040px 时切换单
   assert.ok(shortLayout.sideWidth >= 320);
   assert.equal(shortLayout.sideRightOfLeft, true);
 
-  await page.setViewportSize({ width: 960, height: 800 });
-  await settle(page);
-  const narrowLayout = await page.evaluate(() => {
-    const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
-    const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
-    return { stacked: side.top >= left.bottom - 1 };
-  });
-  assert.equal(narrowLayout.stacked, true);
+  for (const width of [1040, 1041]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settle(page);
+    const stacked = await page.evaluate(() => {
+      const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
+      const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
+      return side.top >= left.bottom - 1;
+    });
+    assert.equal(stacked, width === 1040);
+  }
 });
 
 test('SSR 标记或空关注按钮存在时暂缓挂载，水合完成后正常启用', async t => {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  t.after(() => page.close());
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  t.after(() => assert.deepEqual(errors, []));
-  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
-    <!doctype html><meta charset="utf-8">
-    <div id="app" data-server-rendered="true">
-      <div id="mirror-vdcon">
-        <div class="left-container">
-          <div id="playerWrap"><div class="bpx-player-container" data-screen="normal"></div></div>
-          <div class="video-info-container"></div>
-          <div class="up-panel-container"><div class="upinfo-btn-panel"><div class="follow-btn"></div></div></div>
-          <div class="video-desc-container"><span class="basic-desc-info">正文</span></div>
-          <div id="commentapp"><bili-comments></bili-comments></div>
-        </div>
-        <div class="right-container-inner"></div>
-      </div>
-    </div>` }));
-  await page.goto('https://layout.test/video/BV1/');
-  await page.evaluate(() => {
-    window.GM_getValue = (_, value) => value;
-    window.GM_setValue = () => {};
-    window.GM_registerMenuCommand = () => 1;
-  });
-  await page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+  const page = await fixture(t);
+  await page.locator('#app').evaluate(app => app.setAttribute('data-server-rendered', 'true'));
+  await loadScript(page);
   await settle(page);
   assert.equal(await page.locator('.bl-tabs').count(), 0);
 
-  await page.evaluate(() => document.getElementById('app').removeAttribute('data-server-rendered'));
+  await page.evaluate(() => {
+    const root = document.getElementById('mirror-vdcon');
+    document.getElementById('app').removeAttribute('data-server-rendered');
+    root.insertAdjacentHTML('beforeend', '<div class="upinfo-btn-panel"><div class="follow-btn"></div></div>');
+  });
   await settle(page);
   assert.equal(await page.locator('.bl-tabs').count(), 0);
 
