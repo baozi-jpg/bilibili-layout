@@ -653,98 +653,60 @@ test('脚本移动节点不触发第二次同步，同一帧中的滚动只对�
 });
 
 async function setupComments(t) {
-  const page = await setup(t);
+  const page = await fixture(t);
   await page.evaluate(() => {
+    function component(name, ...children) {
+      const el = document.createElement(name);
+      el.attachShadow({mode:'open'}).append(...children);
+      return el;
+    }
     function makeActions() {
-      const el = document.createElement('bili-comment-action-buttons-renderer');
-      el.attachShadow({ mode: 'open' }).innerHTML = '<div id="pubdate">1小时前</div><button id="like">赞</button>';
+      const el = component('bili-comment-action-buttons-renderer');
+      el.shadowRoot.innerHTML = '<div id="pubdate">1小时前</div><button id="like">赞</button>';
       return el;
     }
-    function makeReply() {
-      const el = document.createElement('bili-comment-reply-renderer');
-      el.attachShadow({ mode: 'open' }).append(makeActions());
-      return el;
-    }
-    function makeThread() {
-      const thread = document.createElement('bili-comment-thread-renderer');
-      const sr = thread.attachShadow({ mode: 'open' });
-      const main = document.createElement('bili-comment-renderer');
-      main.attachShadow({ mode: 'open' }).append(makeActions());
-      const replies = document.createElement('bili-comment-replies-renderer');
-      replies.attachShadow({ mode: 'open' }).append(makeReply());
-      sr.append(main, replies);
-      return thread;
-    }
-    window.__makeActions = makeActions;
-    window.__makeThread = makeThread;
-    window.__makeReply = makeReply;
-    const host = document.querySelector('#commentapp bili-comments');
-    const sr = host.attachShadow({ mode: 'open' });
-    const header = document.createElement('bili-comments-header-renderer');
-    header.attachShadow({ mode: 'open' }).innerHTML = '<span id="count">88</span>';
+    const makeReply = () => component('bili-comment-reply-renderer', makeActions());
+    const makeThread = () => component('bili-comment-thread-renderer',
+      component('bili-comment-renderer', makeActions()),
+      component('bili-comment-replies-renderer', makeReply()));
+    const header = component('bili-comments-header-renderer');
+    header.shadowRoot.innerHTML = '<span id="count">88</span>';
     const feed = document.createElement('div');
-    feed.id = 'feed';
     feed.append(makeThread());
-    sr.append(header, feed);
-    window.feed = feed;
-    window.header = header;
-    window.main = feed.firstChild.shadowRoot.querySelector('bili-comment-renderer').shadowRoot;
-    window.replies = feed.firstChild.shadowRoot.querySelector('bili-comment-replies-renderer').shadowRoot;
-    window.reply = window.replies.firstChild.shadowRoot;
-    // 触发一次普通 DOM 变化让初次挂载的 ShadowRoot 进入观察。
-    document.body.append(document.createElement('i'));
+    const host = document.querySelector('#commentapp bili-comments');
+    host.attachShadow({mode:'open'}).append(header, feed);
+    const main = feed.firstChild.shadowRoot.firstChild.shadowRoot;
+    const replies = feed.firstChild.shadowRoot.lastChild.shadowRoot;
+    const reply = replies.firstChild.shadowRoot;
+    Object.assign(window, {makeActions, makeThread, makeReply, feed, header, main, replies, reply});
   });
-  await settle(page);
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
   return page;
 }
 
-test('评论计数与动态加载的评论/回复无需等待轮询即刻注入样式', async t => {
+test('评论计数与动态加载的楼层、回复无需等待轮询即可更新', async t => {
   const page = await setupComments(t);
   assert.equal(await page.innerText('#bl-tab-comments'), '评论 88');
-
-  // 即使评论标签隐藏，#count 文本更新也应立刻反映在标签上。
-  await page.evaluate(() => {
-    const header = document.querySelector('#commentapp bili-comments').shadowRoot
-      .querySelector('bili-comments-header-renderer');
-    header.shadowRoot.querySelector('#count').textContent = '12345';
-  });
+  await page.evaluate(() => { header.shadowRoot.querySelector('#count').textContent = '12345'; });
   await settle(page);
   assert.equal(await page.innerText('#bl-tab-comments'), '评论 1.2万');
+  assert.equal(await page.evaluate(() => main.firstChild.shadowRoot.adoptedStyleSheets.length), 0);
 
-  // 切到评论标签后，头部、主评与已有回复均应注入样式表。
   await page.click('#bl-tab-comments');
-  await settle(page);
-  const initialStyled = await page.evaluate(() => {
-    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
-    const header = sr.querySelector('bili-comments-header-renderer');
-    const thread = sr.querySelector('bili-comment-thread-renderer').shadowRoot;
-    const mainAct = thread.querySelector('bili-comment-renderer').shadowRoot.querySelector('bili-comment-action-buttons-renderer');
-    const replyAct = thread.querySelector('bili-comment-replies-renderer').shadowRoot
-      .querySelector('bili-comment-reply-renderer').shadowRoot.querySelector('bili-comment-action-buttons-renderer');
-    return [header, mainAct, replyAct].every(el => el.shadowRoot.adoptedStyleSheets.length === 1);
-  });
-  assert.equal(initialStyled, true);
+  assert.deepEqual(await page.evaluate(() => [header, main.firstChild, reply.firstChild]
+    .map(el => el.shadowRoot.adoptedStyleSheets.length)), [1, 1, 1]);
+  assert.equal(await page.evaluate(() =>
+    getComputedStyle(main.firstChild.shadowRoot.querySelector('#pubdate')).flexBasis), '100%');
 
-  // 动态追加新楼层与新楼中楼回复时，不等待 1.5s 定时器即刻生效。
   await page.evaluate(() => {
-    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
-    sr.querySelector('#feed').append(window.__makeThread());
-    sr.querySelector('bili-comment-thread-renderer').shadowRoot
-      .querySelector('bili-comment-replies-renderer').shadowRoot.append(window.__makeReply());
+    feed.append(makeThread());
+    replies.append(makeReply());
   });
   await settle(page);
-  const dynamicStyled = await page.evaluate(() => {
-    const sr = document.querySelector('#commentapp bili-comments').shadowRoot;
-    const threads = [...sr.querySelectorAll('bili-comment-thread-renderer')];
-    const newMainAct = threads[1].shadowRoot.querySelector('bili-comment-renderer').shadowRoot
-      .querySelector('bili-comment-action-buttons-renderer');
-    const replies = [...threads[0].shadowRoot.querySelector('bili-comment-replies-renderer').shadowRoot
-      .querySelectorAll('bili-comment-reply-renderer')];
-    const newReplyAct = replies[1].shadowRoot.querySelector('bili-comment-action-buttons-renderer');
-    return newMainAct.shadowRoot.adoptedStyleSheets.length === 1 &&
-      newReplyAct.shadowRoot.adoptedStyleSheets.length === 1;
-  });
-  assert.equal(dynamicStyled, true);
+  assert.deepEqual(await page.evaluate(() =>
+    [feed.lastChild.shadowRoot.firstChild, replies.lastChild]
+      .map(el => el.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length)), [1, 1]);
 });
 
 test('评论数支持文本节点更新，移除计数头后立即清空旧数字', async t => {
@@ -761,9 +723,9 @@ test('已有楼层和回复单独重建操作栏时重新注入样式且不重�
   const page = await setupComments(t);
   await page.click('#bl-tab-comments');
   await page.evaluate(() => {
-    main.replaceChildren(__makeActions());
+    main.replaceChildren(makeActions());
     const wrapper = document.createElement('div');
-    wrapper.append(__makeActions());
+    wrapper.append(makeActions());
     reply.replaceChildren(wrapper);
   });
   await settle(page);
@@ -771,7 +733,7 @@ test('已有楼层和回复单独重建操作栏时重新注入样式且不重�
     sr.querySelector('bili-comment-action-buttons-renderer').shadowRoot.adoptedStyleSheets.length));
   assert.deepEqual(await styles(), [1, 1]);
   await page.click('#bl-tab-info');
-  await page.evaluate(() => { main.replaceChildren(__makeActions()); });
+  await page.evaluate(() => { main.replaceChildren(makeActions()); });
   await settle(page);
   await page.click('#bl-tab-comments');
   await settle(page);
@@ -789,18 +751,65 @@ test('组件复用后仍监听新增的回复，退出布局即停止处理', as
   });
   await settle(page);
   await page.evaluate(() => {
-    main.replaceChildren(__makeActions());
-    replies.append(__makeReply());
+    main.replaceChildren(makeActions());
+    replies.append(makeReply());
   });
   await settle(page);
   assert.deepEqual(await page.evaluate(() => [main, replies.lastChild.shadowRoot]
     .map(sr => sr.firstChild.shadowRoot.adoptedStyleSheets.length)), [1, 1]);
   await screen(page, 'wide');
-  await page.evaluate(() => { replies.append(__makeReply()); });
+  await page.evaluate(() => { replies.append(makeReply()); });
   await settle(page);
   assert.equal(await page.evaluate(() =>
     replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 0);
   await screen(page, 'normal');
   assert.equal(await page.evaluate(() =>
     replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+});
+
+test('长评论列表只在首次打开时全量扫描，新增回复和普通页面变化不重扫', async t => {
+  const page = await setupComments(t);
+  await page.evaluate(() => {
+    for (let i = 0; i < 100; i++) feed.append(makeThread());
+    const root = feed.getRootNode();
+    const query = root.querySelectorAll.bind(root);
+    window.scans = 0;
+    root.querySelectorAll = selector => {
+      if (selector.includes('bili-comment-thread-renderer')) window.scans++;
+      return query(selector);
+    };
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => scans), 0);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() => scans), 1);
+  await page.evaluate(() => {
+    replies.append(makeReply());
+    document.body.append(document.createElement('i'));
+  });
+  await settle(page);
+  await page.click('#bl-tab-info');
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() => scans), 1);
+  assert.equal(await page.evaluate(() =>
+    replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+});
+
+test('延迟挂载的操作栏补上样式，移出评论区的组件不再处理', async t => {
+  const page = await setupComments(t);
+  await page.click('#bl-tab-comments');
+  await page.evaluate(() => {
+    window.late = document.createElement('bili-comment-action-buttons-renderer');
+    window.removed = document.createElement('bili-comment-action-buttons-renderer');
+    main.replaceChildren(late);
+    reply.replaceChildren(removed);
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    document.body.append(removed);
+    removed.attachShadow({mode:'open'});
+    late.attachShadow({mode:'open'});
+  });
+  await page.waitForFunction(() => late.shadowRoot.adoptedStyleSheets.length === 1, null, {timeout:4500});
+  assert.equal(await page.evaluate(() => removed.shadowRoot.adoptedStyleSheets.length), 0);
 });
