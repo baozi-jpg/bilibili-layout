@@ -110,6 +110,20 @@ test('自动连播只切换当前项的 class 时跟随定位，换合集恢复�
   assert.equal(await page.isVisible('.video-pod__body'), false);
 });
 
+test('视频选集标题栏空白处可展开和收起，点击分 P 不折叠', async t => {
+  const page = await setup(t, queue);
+  const header = page.locator('.bl-sublist');
+  const arrow = header.locator('.bl-fold');
+  await header.click();
+  assert.equal(await arrow.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.isVisible('.action-list-item-wrap + .action-list-item-wrap'), false);
+  await page.click('.multip-list-item:last-child');
+  assert.equal(await page.isVisible('.multip-list'), true);
+  await header.click();
+  assert.equal(await arrow.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.isVisible('.multip-list'), false);
+});
+
 test('播单切分 P 保留选集，换视频才重新展开队列', async t => {
   const page = await setup(t, queue);
   await page.click('.bl-sublist .bl-fold');
