@@ -33,7 +33,7 @@ const queue = `
     </div></div>
   </div>`;
 
-async function setup(t, sidebar = pod) {
+async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   t.after(() => page.close());
   const errors = [];
@@ -57,7 +57,7 @@ async function setup(t, sidebar = pod) {
         <div id="danmukuBox"><div style="height:300px">弹幕列表</div></div>
       </div>
     </div>` }));
-  await page.goto('https://layout.test/' + (sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/'));
+  await page.goto('https://layout.test/' + path);
   await page.evaluate(() => {
     window.GM_getValue = (_, value) => value;
     window.GM_setValue = () => {};
@@ -108,6 +108,29 @@ test('自动连播只切换当前项的 class 时跟随定位，换合集恢复�
   await page.locator('.video-pod a').evaluate(el => { el.href = '/collection?sid=2'; });
   await settle(page);
   assert.equal(await page.isVisible('.video-pod__body'), false);
+});
+
+test('稍后再看标题栏空白处可开合队列，也可从视频选集切回队列', async t => {
+  const page = await setup(t, queue, 'watchlater/?bvid=BV1');
+  const header = page.locator('.action-list-header');
+  const arrow = header.locator('.bl-fold');
+  await header.evaluate(el => {
+    el.style.display = 'flex';
+    el.insertAdjacentHTML('afterbegin', '<button>排序</button>');
+  });
+  await header.locator('button:first-child').click();
+  assert.equal(await arrow.getAttribute('aria-expanded'), 'true');
+  await header.click();
+  assert.equal(await page.isVisible('.action-list-body'), false);
+  await header.click();
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  await page.click('.bl-sublist');
+  assert.equal(await page.isVisible('.multip-list'), true);
+  await header.click();
+  assert.equal(await arrow.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.isVisible('.multip-list'), false);
+  await arrow.click();
+  assert.equal(await page.isVisible('.action-list-body'), false);
 });
 
 test('视频选集标题栏空白处可展开和收起，点击分 P 不折叠', async t => {
