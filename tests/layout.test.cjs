@@ -6,7 +6,16 @@ const { chromium } = require('playwright');
 
 let browser;
 before(async () => {
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome' });
+  const channel = process.env.BROWSER_CHANNEL;
+  if (channel !== undefined) {
+    browser = await chromium.launch(channel ? { channel } : {});
+    return;
+  }
+  try {
+    browser = await chromium.launch({ channel: 'chrome' });
+  } catch {
+    browser = await chromium.launch();
+  }
 });
 after(async () => browser?.close());
 
@@ -33,7 +42,7 @@ const queue = `
     </div></div>
   </div>`;
 
-async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
+async function fixture(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=BV1' : 'video/BV1/') {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   t.after(() => page.close());
   const errors = [];
@@ -42,7 +51,7 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
   page.setDefaultTimeout(2500);
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
     <!doctype html><meta charset="utf-8">
-    <div id="mirror-vdcon">
+    <div id="app"><div id="mirror-vdcon">
       <div class="left-container">
         <div id="playerWrap"><div class="bpx-player-container" data-screen="normal">
           <div class="bpx-player-sending-area">发送</div>
@@ -56,14 +65,23 @@ async function setup(t, sidebar = pod, path = sidebar === queue ? 'list/1?bvid=B
       <div class="right-container-inner">${sidebar}
         <div id="danmukuBox"><div style="height:300px">弹幕列表</div></div>
       </div>
-    </div>` }));
+    </div></div>` }));
   await page.goto('https://layout.test/' + path);
   await page.evaluate(() => {
     window.GM_getValue = (_, value) => value;
     window.GM_setValue = () => {};
     window.GM_registerMenuCommand = (_, fn) => { window.toggleDefault = fn; return 1; };
   });
-  await page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+  return page;
+}
+
+function loadScript(page) {
+  return page.addScriptTag({ path: join(__dirname, '..', 'BiliBili-Layout.user.js') });
+}
+
+async function setup(t, sidebar, path) {
+  const page = await fixture(t, sidebar, path);
+  await loadScript(page);
   await page.waitForSelector('.bl-tabs');
   return page;
 }
@@ -312,4 +330,99 @@ test('切分 P 时简介临时清空仍保留默认简介，换到无正文的�
   });
   await settle(page);
   assert.equal(await page.isVisible('#commentapp'), true);
+});
+
+test('切到弹幕标签时自动展开折叠的弹幕列表，且不重复触发点击', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    window.__dmClicks = 0;
+    const box = document.querySelector('#danmukuBox');
+    box.innerHTML = '<div class="bui-collapse-wrap bui-collapse-wrap-folded"><div class="bui-collapse-header">弹幕列表</div></div>';
+    const header = box.querySelector('.bui-collapse-header');
+    header.addEventListener('click', () => {
+      window.__dmClicks++;
+      header.closest('.bui-collapse-wrap').classList.remove('bui-collapse-wrap-folded');
+    });
+  });
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+  await page.click('#bl-tab-info');
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+});
+
+test('窗口缩放时遵守最小右栏宽度并在不超过 1040px 时切换单栏堆叠', async t => {
+  const page = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 520 });
+  await settle(page);
+  const shortLayout = await page.evaluate(() => {
+    const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
+    const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
+    return { sideWidth: Math.round(side.width), sideRightOfLeft: side.left >= left.right - 1 };
+  });
+  assert.ok(shortLayout.sideWidth >= 320);
+  assert.equal(shortLayout.sideRightOfLeft, true);
+
+  for (const width of [1040, 1041]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settle(page);
+    const stacked = await page.evaluate(() => {
+      const left = document.querySelector('[data-bl-left]').getBoundingClientRect();
+      const side = document.querySelector('[data-bl-side]').getBoundingClientRect();
+      return side.top >= left.bottom - 1;
+    });
+    assert.equal(stacked, width === 1040);
+  }
+});
+
+test('SSR 标记或空关注按钮存在时暂缓挂载，水合完成后正常启用', async t => {
+  const page = await fixture(t);
+  await page.locator('#app').evaluate(app => app.setAttribute('data-server-rendered', 'true'));
+  await loadScript(page);
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+
+  await page.evaluate(() => {
+    const root = document.getElementById('mirror-vdcon');
+    document.getElementById('app').removeAttribute('data-server-rendered');
+    root.insertAdjacentHTML('beforeend', '<div class="upinfo-btn-panel"><div class="follow-btn"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.bl-tabs').count(), 0);
+
+  await page.evaluate(() => {
+    document.querySelector('.follow-btn').innerHTML = '<span class="follow-btn-inner">关注</span>';
+  });
+  await page.waitForSelector('.bl-tabs');
+  assert.equal(await page.locator('.bl-tabs').count(), 1);
+});
+
+test('工具栏辅助入口移入更多菜单，退出普通模式后全部还原', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div class="old-charge-btn">充电</div></div>
+      <div class="video-toolbar-container">
+        <div class="video-toolbar-right">
+          <div class="video-note">笔记</div>
+          <div class="video-complaint">举报</div>
+          <div class="video-watchlater">稍后再看</div>
+          <div class="video-tool-more"><span class="video-tool-more-icon" aria-describedby="more-pop"></span></div>
+        </div>
+      </div>`);
+    document.body.insertAdjacentHTML('beforeend', '<div id="more-pop"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  const movedClasses = await page.evaluate(() =>
+    [...document.querySelectorAll('#more-pop .video-tool-more-dropdown > *')].map(el => el.className));
+  assert.deepEqual(movedClasses, ['video-note', 'video-complaint', 'old-charge-btn', 'video-watchlater']);
+
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.video-toolbar-right > .video-note').count(), 1);
+  assert.equal(await page.locator('.video-toolbar-right > .video-complaint').count(), 1);
+  assert.equal(await page.locator('.video-toolbar-right > .video-watchlater').count(), 1);
+  assert.equal(await page.locator('.up-panel-container > .old-charge-btn').count(), 1);
 });
