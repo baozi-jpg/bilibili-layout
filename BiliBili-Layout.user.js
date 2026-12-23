@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.5
+// @version      1.0.6
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
@@ -385,17 +385,14 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
 
   const labels = { info: '简介', comments: '评论', videos: '推荐视频', dm: '弹幕' };
-  // 同一视频退出宽屏或全屏后保留手动选择，切换视频时重新判断。
-  let currentVideo, manualTab;
+  // 手选或切分 P 后固定当前标签，换视频时重新判断。
+  let currentPart, tab, pinnedTab;
   // 合集跨 BV、分 P 跨页码。只记录当前选集的手动选择，允许原生节点临时卸载。
   let currentPod, manualPod;
   // 播单中的分 P 属于同一项。换项才重新展开队列。
   let currentItem, manualQueue;
-  function itemKey(params) {
+  function itemKey(params = new URLSearchParams(location.search)) {
     return location.pathname.replace(/\/$/, '') + ':' + (params.get('bvid') || params.get('oid') || '');
-  }
-  function videoKey(params = new URLSearchParams(location.search)) {
-    return itemKey(params) + ':' + (params.get('p') || '1');
   }
   function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
@@ -454,7 +451,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     tabs.setAttribute('aria-label', '视频详情');
     const panels = {}, buttons = {};
     const viewed = new Set();
-    let tab, open = '', queue, pod, parts, activeRow, lastVisible;
+    let open = '', queue, pod, parts, activeRow, lastVisible;
     function revealActive() {
       let active;
       if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
@@ -492,8 +489,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     }
     function select(key) {
       // 站内导航可能先改地址，下一帧才触发布局同步。
-      if (currentVideo !== videoKey()) sync();
-      manualTab = tab = key;
+      if (currentItem !== itemKey()) sync();
+      pinnedTab = tab = key;
       if (open === 'queue') open = '';
       if (queue) manualQueue = open;
       render();
@@ -691,22 +688,21 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       pruneMoves();
       const params = new URLSearchParams(location.search);
       const item = itemKey(params);
+      const part = params.get('p') || '1';
       if (currentItem !== item) {
         currentItem = item;
         manualQueue = undefined;
-      }
-      const videoId = videoKey(params);
-      const changed = currentVideo !== videoId;
-      currentVideo = videoId;
-      if (changed) {
-        manualTab = null;
+        pinnedTab = null;
         viewed.clear();
+      } else if (currentPart !== part) {
+        pinnedTab = tab;
       }
+      currentPart = part;
       move(find('.up-panel-container'),left);
       const desc = find('.video-desc-container');
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
-      tab = manualTab || (body && body !== '-' ? 'info' : 'comments');
+      tab = pinnedTab || (body && body !== '-' ? 'info' : 'comments');
       // 只取出灰条三项，榜单、版权等可变内容留在原生组件内，独立于简介正文。
       move(find('.video-info-meta'),extras);
       for (const item of extras.querySelectorAll('.video-info-detail-list > :is(.view,.dm,.pubdate-ip)')) {
