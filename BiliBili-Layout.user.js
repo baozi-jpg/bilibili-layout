@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.6
+// @version      1.0.7
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
@@ -235,7 +235,7 @@ SOFTWARE.
   & [data-bl-side]:not([data-bl-parts]) > .action-list-container:not([data-bl-open]) .action-list-body,
   & [data-bl-side]:not([data-bl-parts]) .multip-list-item-inner:has(.multip-list-item-active) :is(.multip-list,.expand-btn),
   & [data-bl-side] .pod-expand-btn, & [data-bl-side] .list-expand-btn { display:none !important }
-  & .video-pod:not([data-bl-open]), & .video-pod__header { cursor:pointer }
+  & .video-pod:not([data-bl-open]), & .video-pod__header, & .bl-sublist { cursor:pointer }
   & .video-pod__header .header-bottom { cursor:auto }
   & .video-pod:not([data-bl-open]) .video-pod__header { height:auto !important; padding-block:14px }
   & :is(.video-pod__header .header-top,.action-list-header) { flex:none; align-items:center; gap:5px }
@@ -575,8 +575,12 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         render();
       });
     }
-    // 只响应标题栏容器的空白处，保留原生链接、视图切换和分组菜单。
+    // 自建选集标题整行可点，原生标题栏只响应空白处，保留链接、视图切换和分组菜单。
     on(side,'click', e => {
+      if (e.target === sub || e.target === subTitle) {
+        sub.querySelector('.bl-fold')?.click();
+        return;
+      }
       if (!pod?.contains(e.target)) return;
       if (e.target.matches('.video-pod:not([data-bl-open]), .video-pod__header, .video-pod__header .header-top, .video-pod__header .header-top > :is(.left,.right)')) {
         pod.querySelector('.bl-fold')?.click();
