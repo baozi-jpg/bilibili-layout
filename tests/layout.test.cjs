@@ -313,3 +313,26 @@ test('切分 P 时简介临时清空仍保留默认简介，换到无正文的�
   await settle(page);
   assert.equal(await page.isVisible('#commentapp'), true);
 });
+
+test('挂载和退出时同步切换 body[data-bl-active] 并应用更多菜单样式', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend',
+      '<div class="video-tool-more-dropdown"><div class="video-watchlater">稍后再看</div></div>');
+  });
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-bl-active')), true);
+  assert.equal(await page.locator('.video-tool-more-dropdown').evaluate(el => getComputedStyle(el).display), 'flex');
+  await screen(page, 'wide');
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-bl-active')), false);
+  assert.notEqual(await page.locator('.video-tool-more-dropdown').evaluate(el => getComputedStyle(el).display), 'flex');
+});
+
+test('SPA pushState 切换视频时无需等待轮询或 popstate 即可更新状态', async t => {
+  const page = await setup(t, queue);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.isVisible('.action-list-body'), false);
+  await page.evaluate(() => history.pushState(null, '', '?bvid=BV2'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  assert.equal(await page.isVisible('.bl-panel:not([hidden])'), false);
+});

@@ -50,7 +50,7 @@ SOFTWARE.
   const style = document.createElement('style');
   style.id = 'bl-style';
   style.textContent = `
-#app:has(#mirror-vdcon[data-bl-layout]) { min-width:0 !important }
+body[data-bl-active] #app { min-width:0 !important }
 #mirror-vdcon[data-bl-layout] {
   --ink:var(--text1,#18191c); --muted:var(--text2,#61666d);
   --paper:var(--bg1,#fff); --soft:var(--graph_bg_regular,#f5f5f5);
@@ -330,12 +330,12 @@ SOFTWARE.
   & .bpx-player-sending-area .bpx-player-dm-hint { display:none }
   & .bpx-player-sending-area .bpx-player-dm-btn-send { width:46px; flex:none }
 }
-body:has([data-bl-layout]) .video-tool-more-dropdown > :is(.video-note,.video-complaint,.old-charge-btn,.new-charge-btn) {
+body[data-bl-active] .video-tool-more-dropdown > :is(.video-note,.video-complaint,.old-charge-btn,.new-charge-btn) {
   display:flex; align-items:center; justify-content:flex-start; gap:6px;
   width:100% !important; height:40px !important; margin:0 !important; padding:0 14px;
   box-sizing:border-box; color:var(--text1,#18191c); border:none; background:none; cursor:pointer;
 }
-body:has([data-bl-layout]) .video-tool-more-dropdown {
+body[data-bl-active] .video-tool-more-dropdown {
   display:flex; flex-direction:column;
   & > .video-watchlater { order:99; width:100%; box-sizing:border-box; border-top:1px solid var(--line_regular,#ddd) }
   & > :hover { background:var(--graph_bg_regular,#eee) }
@@ -407,16 +407,22 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   function mount(root, left, side, player) {
     const find = selector => root.querySelector(selector);
     const moves = new Map();
-    const owned = [];
+    const owned = new Set();
+    const props = new Map();
     const events = new AbortController();
-    const on = (el, type, callback) => el.addEventListener(type, callback, {signal:events.signal});
+    const on = (el, type, callback, options) => el.addEventListener(type, callback, {signal:events.signal, ...options});
+    function setProp(name, value) {
+      if (props.get(name) === value) return;
+      props.set(name, value);
+      root.style.setProperty(name, value);
+    }
     function add(parent, className, text = '', tag = 'div') {
       const el = document.createElement(tag);
       el.className = className;
       el.textContent = text;
       if (tag === 'button') el.type = 'button';
       parent.append(el);
-      owned.push(el);
+      owned.add(el);
       return el;
     }
     // 保留原位置，离开普通模式时按相反顺序还原。播放器本身始终留在原处。
@@ -439,7 +445,11 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         anchor.remove();
         moves.delete(el);
       }
+      for (const el of owned) {
+        if (!el.isConnected) owned.delete(el);
+      }
     }
+    document.body.setAttribute('data-bl-active','');
     root.setAttribute('data-bl-layout','');
     left.setAttribute('data-bl-left','');
     side.setAttribute('data-bl-side','');
@@ -539,10 +549,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       if (!panels.comments.hidden) {
         const area = panels.comments.getBoundingClientRect();
         const origin = left.getBoundingClientRect();
-        root.style.setProperty('--bl-comments-left',area.left - origin.left + 1 + 'px');
-        root.style.setProperty('--bl-comments-top',area.top - origin.top + 'px');
-        root.style.setProperty('--bl-comments-width',area.width - 2 + 'px');
-        root.style.setProperty('--bl-comments-height',area.height - 1 + 'px');
+        setProp('--bl-comments-left',area.left - origin.left + 1 + 'px');
+        setProp('--bl-comments-top',area.top - origin.top + 'px');
+        setProp('--bl-comments-width',area.width - 2 + 'px');
+        setProp('--bl-comments-height',area.height - 1 + 'px');
         // 模式切换可能归零滚动位置却不触发 scroll，让原生监听器重新判断是否收回浮框。
         if (opening && left.querySelector(':scope > .bili-comments-bottom-fixed-wrapper')) {
           find('#commentapp')?.dispatchEvent(new Event('scroll'));
@@ -554,15 +564,22 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       root.toggleAttribute('data-bl-show-send', !panels.dm.hidden);
       if (panels.dm.hidden) return;
       const {left,top,width} = slot.getBoundingClientRect();
-      root.style.setProperty('--bl-x',left + 'px');
-      root.style.setProperty('--bl-y',top + 'px');
-      root.style.setProperty('--bl-send-width',width + 'px');
+      setProp('--bl-x',left + 'px');
+      setProp('--bl-y',top + 'px');
+      setProp('--bl-send-width',width + 'px');
+    }
+    let scrollFrame = 0;
+    function scheduleSendingBar() {
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        alignSendingBar();
+      });
     }
     const geometry = new ResizeObserver(alignWidgets);
     geometry.observe(slot);
     geometry.observe(left);
     geometry.observe(panels.comments);
-    on(window,'scroll',alignSendingBar);
+    on(window,'scroll',scheduleSendingBar,{passive:true});
 
     function foldButton(header, key, label) {
       if (!header || header.querySelector('.bl-fold')) return;
@@ -669,10 +686,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       const reserve = 99 + Math.min(31, Math.max(24, w * .0175));
       const video = Math.floor(Math.min(w * .695, available - gap - 320, Math.max(740,(h - reserve) * 16 / 9)));
       const sidebar = Math.max(320, Math.round(video * 676 / 1761));
-      root.style.setProperty('--bl-width', (w <= 1040 ? available : video + gap + sidebar) + 'px');
-      root.style.setProperty('--bl-gap', gap + 'px');
-      root.style.setProperty('--bl-side', sidebar + 'px');
-      root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
+      setProp('--bl-width', (w <= 1040 ? available : video + gap + sidebar) + 'px');
+      setProp('--bl-gap', gap + 'px');
+      setProp('--bl-side', sidebar + 'px');
+      setProp('--bl-height',Math.max(430,h) + 'px');
       alignWidgets();
     }
     function syncComments() {
@@ -732,6 +749,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     resize();
     return {
       root, player, left, side, sync, syncComments,
+      drain() {
+        infoObserver.takeRecords();
+      },
       applyPodDefault() {
         manualPod = undefined;
         if (!pod || queue) return;
@@ -739,6 +759,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         render();
       },
       destroy() {
+        if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
         geometry.disconnect();
         infoObserver.disconnect();
@@ -748,7 +769,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
           if (anchor.parentNode && el.parentNode === parent) place(anchor.parentNode,el,anchor);
           anchor.remove();
         }
-        for (const el of owned.reverse()) el.remove();
+        for (const el of [...owned].reverse()) el.remove();
+        owned.clear();
         queue?.removeAttribute('data-bl-open');
         pod?.removeAttribute('data-bl-open');
         side.removeAttribute('data-bl-side');
@@ -757,8 +779,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
         root.removeAttribute('data-bl-layout');
         root.removeAttribute('data-bl-show-send');
         root.removeAttribute('data-bl-comments');
-        for (const key of ['width','side','gap','height','x','y','send-width',
-          'comments-top','comments-left','comments-width','comments-height']) root.style.removeProperty('--bl-' + key);
+        document.body.removeAttribute('data-bl-active');
+        for (const key of props.keys()) root.style.removeProperty(key);
+        props.clear();
       }
     };
   }
@@ -779,8 +802,10 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
   registerPodMenu();
 
+  let lastURL = location.href;
   function update() {
     frame = 0;
+    lastURL = location.href;
     const root = document.querySelector('#mirror-vdcon');
     const player = root?.querySelector('#playerWrap .bpx-player-container');
     const left = root?.querySelector('.left-container,.playlist-container--left');
@@ -793,29 +818,39 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       layout.destroy();
       layout = null;
     }
-    if (!supported) return;
+    if (!supported) {
+      observer.takeRecords();
+      return;
+    }
     // SSR 首屏也有播放器。等站点完成组件挂载，再重排节点，避免破坏 Vue 水合。
     if (!layout && (root.closest('[data-server-rendered]') ||
       !root.querySelector('.video-tool-more-icon[aria-describedby],bili-comments') ||
       root.querySelector('.upinfo-btn-panel > .follow-btn:empty'))) return;
     layout ??= mount(root,left,side,player);
     layout.sync();
+    // 丢弃本轮同步自身引起的变更记录，避免立即再触发一帧重排。
+    layout.drain();
+    observer.takeRecords();
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
+  }
+  function hasElement(nodes) {
+    for (const n of nodes) if (n.nodeType === 1) return true;
+    return false;
   }
   // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时。
   const observer = new MutationObserver(records => {
     if (records.some(r => r.type === 'attributes' ||
       (r.target.nodeType === 1 && !r.target.closest('.bpx-player-video-area,.bpx-player-auxiliary,.bpx-player-tooltip-area') &&
-        [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1)))) schedule();
+        (hasElement(r.addedNodes) || hasElement(r.removedNodes))))) schedule();
   });
   observer.observe(document.body,{subtree:true,childList:true,attributes:true,
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
+  window.navigation?.addEventListener('currententrychange',schedule);
   // 评论计数与后续加载的回复位于多层 Shadow DOM 内，页面观察器收不到这些变化。
-  let lastURL = location.href;
   setInterval(() => {
     if (document.hidden) return;
     if (lastURL !== location.href) {
