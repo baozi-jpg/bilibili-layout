@@ -400,8 +400,13 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
   }
   function place(parent, node, before = null) {
     // 支持 moveBefore 的浏览器可以保留评论等自定义元素的连接状态。
-    if (parent.moveBefore && node.isConnected && parent.isConnected) parent.moveBefore(node, before);
-    else parent.insertBefore(node, before);
+    if (parent.moveBefore && node.isConnected && parent.isConnected) {
+      try {
+        parent.moveBefore(node, before);
+        return;
+      } catch {}
+    }
+    parent.insertBefore(node, before);
   }
 
   function mount(root, left, side, player) {
@@ -422,19 +427,23 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     // 保留原位置，离开普通模式时按相反顺序还原。播放器本身始终留在原处。
     function move(el, parent, before = null) {
       if (!el || !parent || el.parentNode === parent) return;
-      if (!moves.has(el)) {
+      const entry = moves.get(el);
+      if (entry) {
+        entry.parent = parent;
+      } else {
         const anchor = document.createComment('bl');
         el.before(anchor);
         moves.set(el, {anchor, parent});
       }
       place(parent, el, before);
     }
-    // 只清理仍在脚本指定位置的旧内容。站点已取回复用的节点重新记录原位。
+    // 只清理仍在脚本指定位置的旧内容。目标容器卸载时先归还节点，站点已取回复用的节点重新记录原位。
     function pruneMoves() {
       for (const [el, {anchor, parent}] of moves) {
         if (el.parentNode === parent) {
           if (anchor.isConnected && el.isConnected) continue;
           if (!anchor.isConnected) el.remove();
+          else if (anchor.parentNode) place(anchor.parentNode, el, anchor);
         }
         anchor.remove();
         moves.delete(el);
@@ -562,6 +571,7 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
     geometry.observe(slot);
     geometry.observe(left);
     geometry.observe(panels.comments);
+    geometry.observe(panels.dm);
     on(window,'scroll',alignSendingBar);
 
     function foldButton(header, key, label) {
@@ -647,8 +657,9 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
           move(find(selector), menu, watch);
         }
       }
-      const detail = find('.up-info__detail');
-      const count = find('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
+      const up = find('.up-info-container');
+      const detail = up?.querySelector('.up-info__detail');
+      const count = up?.querySelector('.follow-btn.not-follow .follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
       if (!count) detail?.querySelector('.bl-fans')?.remove();
       if (detail && count) setText(detail.querySelector('.bl-fans') || add(detail,'bl-fans'),count + ' 粉丝');
     }
@@ -669,7 +680,8 @@ body:has([data-bl-layout]) .video-tool-more-dropdown {
       const reserve = 99 + Math.min(31, Math.max(24, w * .0175));
       const video = Math.floor(Math.min(w * .695, available - gap - 320, Math.max(740,(h - reserve) * 16 / 9)));
       const sidebar = Math.max(320, Math.round(video * 676 / 1761));
-      root.style.setProperty('--bl-width', (w <= 1040 ? available : video + gap + sidebar) + 'px');
+      const narrow = matchMedia('(max-width: 1040px)').matches;
+      root.style.setProperty('--bl-width', (narrow ? available : video + gap + sidebar) + 'px');
       root.style.setProperty('--bl-gap', gap + 'px');
       root.style.setProperty('--bl-side', sidebar + 'px');
       root.style.setProperty('--bl-height',Math.max(430,h) + 'px');
