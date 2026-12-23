@@ -35,6 +35,8 @@
 
 此前在隔离的 Chrome 环境中检查过公开视频、多 P、合集和公开播单。个人稍后再看、私人收藏夹、画中画及登录后的发送弹幕、评论、三连、关注、充电、添加或移除稍后再看仍需在实际账号环境确认。B 站若更新组件或进行页面分组测试，部分入口可能不同。
 
+脚本的评论区 Shadow DOM 样式依赖 `:host-context()`，菜单原地更新依赖 Tampermonkey 5.0+ 的 `{ id }` 扩展，建议使用 Chrome、Edge 等 Chromium 内核桌面浏览器及 Tampermonkey 5.0 或更高版本。
+
 ## 反馈与贡献
 
 遇到布局问题，请先[查看已有问题](https://github.com/baozi-jpg/bilibili-layout/issues)。提交反馈时请附上可公开访问的示例、复现步骤和版本信息，截图前遮住账号等个人信息。

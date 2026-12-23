@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check userscript syntax
+        run: node --check BiliBili-Layout.user.js
+
+      - name: Install Playwright in temporary directory
+        run: |
+          mkdir -p /tmp/pw
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --prefix /tmp/pw playwright --no-audit --no-fund
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            /tmp/pw/node_modules/.bin/playwright install chromium --with-deps
+          fi
+
+      - name: Run offline layout regression tests
+        env:
+          NODE_PATH: /tmp/pw/node_modules
+        run: node --test tests/layout.test.cjs
