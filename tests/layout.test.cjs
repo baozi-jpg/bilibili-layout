@@ -235,7 +235,7 @@ test('窄窗下滚进入小窗时保留详情，回到顶部仍是同一个面�
   }
 });
 
-test('简介晚到时自动更新，手动选择优先，切换分 P 重新判断', async t => {
+test('简介晚到时手动选择优先，切分 P 保留选择，换视频重新判断', async t => {
   const page = await setup(t);
   const desc = page.locator('.basic-desc-info');
   await desc.evaluate(el => { el.firstChild.data = '-'; });
@@ -250,5 +250,29 @@ test('简介晚到时自动更新，手动选择优先，切换分 P 重新判�
     dispatchEvent(new PopStateEvent('popstate'));
   });
   await settle(page);
+  assert.equal(await page.isVisible('#bl-panel-videos'), true);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await settle(page);
   assert.equal(await page.isVisible('#bl-panel-info'), true);
+});
+
+test('切分 P 时简介临时清空仍保留默认简介，换到无正文的视频显示评论', async t => {
+  const page = await setup(t);
+  assert.equal(await page.isVisible('#bl-panel-info'), true);
+  await page.evaluate(() => {
+    history.pushState(null, '', '?p=2');
+    document.querySelector('.basic-desc-info').textContent = '-';
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('#bl-panel-info'), true);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), true);
 });
