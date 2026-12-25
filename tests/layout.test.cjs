@@ -813,3 +813,88 @@ test('延迟挂载的操作栏补上样式，移出评论区的组件不再处�
   await page.waitForFunction(() => late.shadowRoot.adoptedStyleSheets.length === 1, null, {timeout:4500});
   assert.equal(await page.evaluate(() => removed.shadowRoot.adoptedStyleSheets.length), 0);
 });
+
+test('新版空间合集链接与异步补全 href 时跨集保留手动展开状态，换合集恢复默认', async t => {
+  const latePod = `
+    <div class="video-pod">
+      <div class="video-pod__header"><div class="header-top"><a class="title">合集</a></div></div>
+      <div class="video-pod__body"><div class="video-pod__item"><div class="active">当前集</div></div></div>
+    </div>`;
+  const page = await setup(t, latePod, 'video/BV1/');
+  await page.click('.bl-fold');
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+
+  // 首屏手动展开后才异步补齐新版 /lists/<id>?type=season 合集链接，不应抹掉手动展开状态。
+  await page.locator('.video-pod__header a').evaluate(el => {
+    el.href = 'https://space.bilibili.com/503687047/lists/9523454?type=season';
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+
+  // 切换到同合集的另一 BV 号，且标题链接短暂置空后再补回同一合集链接，保持展开。
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    document.querySelector('.video-pod__header a').removeAttribute('href');
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+  await page.locator('.video-pod__header a').evaluate(el => {
+    el.href = 'https://space.bilibili.com/503687047/lists/9523454?type=season';
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+
+  // 换到另一个新版合集链接时恢复默认收起。
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV3/');
+    document.querySelector('.video-pod__header a').href = 'https://space.bilibili.com/503687047/lists/9999999?type=season';
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), false);
+
+  // 展开后再切换到无合集链接的多 P 视频选集，同样恢复默认收起。
+  await page.click('.bl-fold');
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV4/');
+    document.querySelector('.video-pod__header a').replaceWith(Object.assign(document.createElement('div'), { textContent: '视频选集' }));
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), false);
+});
+
+test('高亮条目外层存在 overflow:hidden 时仍能定位列表且不带动整页滚动', async t => {
+  const clippedPod = `
+    <div class="video-pod">
+      <div class="video-pod__header"><div class="header-top"><a href="/collection?sid=1">合集</a></div></div>
+      <div class="video-pod__body">
+        <div style="height:1200px"></div>
+        <div class="video-pod__item" style="overflow:hidden">
+          <div class="single-p" style="overflow:hidden"><div class="active">当前集</div></div>
+        </div>
+        <div style="height:1200px"></div>
+      </div>
+    </div>`;
+  const page = await setup(t, clippedPod);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('afterbegin', '<div style="height:240px"></div>');
+    document.body.insertAdjacentHTML('beforeend', '<div style="height:1200px"></div>');
+    dispatchEvent(new Event('resize'));
+    scrollTo(0, 120);
+  });
+  await settle(page);
+  await page.click('.bl-fold');
+  const state = await page.evaluate(() => {
+    const body = document.querySelector('.video-pod__body');
+    const box = body.getBoundingClientRect();
+    const item = body.querySelector('.active').getBoundingClientRect();
+    return {
+      scrollTop: body.scrollTop,
+      centerDelta: Math.abs((item.top + item.height / 2) - (box.top + box.height / 2)),
+      winY: Math.round(scrollY)
+    };
+  });
+  assert.ok(state.scrollTop > 0);
+  assert.ok(state.centerDelta < 2);
+  assert.equal(state.winY, 120);
+});

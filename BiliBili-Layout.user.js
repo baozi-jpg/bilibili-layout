@@ -480,12 +480,21 @@ body[data-bl-active] .video-tool-more-dropdown {
     const viewed = new Set();
     let open = '', queue, pod, parts, activeRow, lastVisible;
     function revealActive() {
-      let active;
-      if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
-      if (open === 'parts') active = parts?.querySelector('.multip-list-item-active');
-      if (open === 'queue') active = activeRow;
-      if (active && active !== lastVisible) {
-        active.scrollIntoView({block:'center', container:'nearest', behavior:'instant'});
+      let scroller, active;
+      if (open === 'pod') {
+        scroller = pod?.querySelector('.video-pod__body');
+        active = scroller?.querySelector('.active');
+      } else if (open === 'parts') {
+        scroller = queue?.querySelector('.action-list-body');
+        active = parts?.querySelector('.multip-list-item-active');
+      } else if (open === 'queue') {
+        scroller = queue?.querySelector('.action-list');
+        active = activeRow;
+      }
+      if (scroller && active && active !== lastVisible) {
+        const box = scroller.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        scroller.scrollTop += item.top + item.height / 2 - (box.top + box.height / 2);
       }
       lastVisible = active;
     }
@@ -654,12 +663,21 @@ body[data-bl-active] .video-tool-more-dropdown {
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
       if (pod && !queue) {
-        const link = pod.querySelector('.video-pod__header a[href*="sid="]');
-        const sid = link && new URLSearchParams(link.search).get('sid');
-        const key = sid ? 'sid:' + sid : location.pathname.replace(/\/$/, '');
+        const path = location.pathname.replace(/\/$/, '');
+        const link = pod.querySelector('.video-pod__header a');
+        const raw = link?.getAttribute('href')?.trim();
+        let podId;
+        if (raw && !/^(?:#|javascript:)/i.test(raw)) {
+          try {
+            const url = new URL(raw, location.href);
+            const sid = url.searchParams.get('sid');
+            podId = 'pod:' + (sid ? 'sid:' + sid : url.origin + url.pathname.replace(/\/$/, ''));
+          } catch {}
+        }
+        const key = podId || (link && currentPod?.startsWith('pod:') ? currentPod : path);
         if (currentPod !== key) {
+          if (currentPod !== path || !podId) manualPod = undefined;
           currentPod = key;
-          manualPod = undefined;
         }
         open = (manualPod ?? expandPod) ? 'pod' : '';
       } else {
