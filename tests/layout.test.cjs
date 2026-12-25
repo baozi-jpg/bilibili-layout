@@ -813,3 +813,69 @@ test('延迟挂载的操作栏补上样式，移出评论区的组件不再处�
   await page.waitForFunction(() => late.shadowRoot.adoptedStyleSheets.length === 1, null, {timeout:4500});
   assert.equal(await page.evaluate(() => removed.shadowRoot.adoptedStyleSheets.length), 0);
 });
+
+test('同一视频切换宽屏或全屏后保留评论和弹幕滚动位置，换视频才归零', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    document.querySelector('#commentapp').insertAdjacentHTML('beforeend', '<div style="height:2000px">评论长列表</div>');
+    document.querySelector('#danmukuBox').innerHTML = '<div style="height:2000px">弹幕长列表</div>';
+  });
+  await page.click('#bl-tab-comments');
+  await page.locator('#commentapp').evaluate(el => { el.scrollTop = 360; });
+  await page.click('#bl-tab-dm');
+  await page.locator('#danmukuBox').evaluate(el => { el.scrollTop = 280; });
+
+  await screen(page, 'wide');
+  await screen(page, 'normal');
+  assert.equal(await page.locator('#danmukuBox').evaluate(el => el.scrollTop), 280);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 360);
+
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/'));
+  await settle(page);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 0);
+  await page.click('#bl-tab-dm');
+  assert.equal(await page.locator('#danmukuBox').evaluate(el => el.scrollTop), 0);
+});
+
+test('携带 #reply 锚点或 seek_rpid 进入有简介的视频时默认显示评论且不重置定位', async t => {
+  const page = await fixture(t, pod, 'video/BV1/#reply123456');
+  await page.evaluate(() => {
+    const app = document.querySelector('#commentapp');
+    app.insertAdjacentHTML('beforeend', '<div style="height:2000px">目标回复</div>');
+  });
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
+  assert.equal(await page.isVisible('#commentapp'), true);
+  await page.locator('#commentapp').evaluate(el => { el.scrollTop = 420; });
+  await screen(page, 'wide');
+  await screen(page, 'normal');
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 420);
+
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/?seek_rpid=999'));
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 420);
+
+  await page.evaluate(() => history.pushState(null, '', '/video/BV3/'));
+  await settle(page);
+  assert.equal(await page.isVisible('#bl-panel-info'), true);
+});
+
+test('无参播单入口后续补齐首条 bvid 时保留已选标签与收起的队列，切到下一条才重开', async t => {
+  const page = await setup(t, queue, 'list/watchlater');
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.isVisible('.action-list-body'), false);
+  assert.equal(await page.isVisible('#commentapp'), true);
+
+  await page.evaluate(() => history.replaceState(null, '', '/list/watchlater?bvid=BV1&oid=101'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), false);
+  assert.equal(await page.isVisible('#commentapp'), true);
+
+  await page.evaluate(() => history.pushState(null, '', '/list/watchlater?bvid=BV2&oid=102'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  assert.equal(await page.isVisible('.bl-panel:not([hidden])'), false);
+});

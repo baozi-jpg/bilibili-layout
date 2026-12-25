@@ -392,6 +392,7 @@ body[data-bl-active] .video-tool-more-dropdown {
   let currentPod, manualPod;
   // 播单中的分 P 属于同一项。换项才重新展开队列。
   let currentItem, manualQueue;
+  const viewed = new Set(), savedScroll = new Map();
   function itemKey(params = new URLSearchParams(location.search)) {
     return location.pathname.replace(/\/$/, '') + ':' + (params.get('bvid') || params.get('oid') || '');
   }
@@ -477,8 +478,14 @@ body[data-bl-active] .video-tool-more-dropdown {
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', '视频详情');
     const panels = {}, buttons = {};
-    const viewed = new Set();
-    let open = '', queue, pod, parts, activeRow, lastVisible;
+    const scrollerOf = key => key === 'comments' ? find('#commentapp') : key === 'dm' ? find('#danmukuBox') : panels[key];
+    let open = '', visibleTab = '', queue, pod, parts, activeRow, lastVisible;
+    function saveVisibleScroll() {
+      if (visibleTab && viewed.has(visibleTab)) {
+        const el = scrollerOf(visibleTab);
+        if (el) savedScroll.set(visibleTab, el.scrollTop);
+      }
+    }
     function revealActive() {
       let active;
       if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
@@ -490,8 +497,10 @@ body[data-bl-active] .video-tool-more-dropdown {
       lastVisible = active;
     }
     function render() {
+      const nextVisible = open === 'queue' ? '' : tab;
+      if (visibleTab && visibleTab !== nextVisible) saveVisibleScroll();
       for (const key of Object.keys(labels)) {
-        const active = open !== 'queue' && key === tab;
+        const active = key === nextVisible;
         panels[key].hidden = !active;
         buttons[key].setAttribute('aria-selected', String(active));
         buttons[key].tabIndex = key === tab ? 0 : -1;
@@ -507,12 +516,17 @@ body[data-bl-active] .video-tool-more-dropdown {
       next.hidden = !queue || !!open || !next.textContent;
       revealActive();
       alignWidgets();
-      // 隐藏时设置 scrollTop 无效，换视频后等各标签首次显示再归零。
-      if (!panels[tab].hidden && !viewed.has(tab)) {
-        viewed.add(tab);
-        const scroller = tab === 'comments' ? find('#commentapp') : tab === 'dm' ? find('#danmukuBox') : panels[tab];
-        scroller?.scrollTo(0,0);
+      // 隐藏或退出双栏会丢失容器滚动位置，同一视频按标签恢复，换视频后首次显示再归零。
+      if (nextVisible) {
+        if (!viewed.has(nextVisible)) {
+          viewed.add(nextVisible);
+          savedScroll.delete(nextVisible);
+          scrollerOf(nextVisible)?.scrollTo(0,0);
+        } else if (visibleTab !== nextVisible && savedScroll.has(nextVisible)) {
+          scrollerOf(nextVisible)?.scrollTo(0, savedScroll.get(nextVisible));
+        }
       }
+      visibleTab = nextVisible;
       syncComments();
     }
     function select(key) {
@@ -831,15 +845,21 @@ body[data-bl-active] .video-tool-more-dropdown {
       const params = new URLSearchParams(location.search);
       const item = itemKey(params);
       const part = params.get('p') || '1';
+      const replyTarget = /^#reply\d+/i.test(location.hash) || params.has('seek_rpid');
       if (currentItem !== item) {
+        const upgrading = currentItem?.endsWith(':') && item.startsWith(currentItem);
         currentItem = item;
-        manualQueue = undefined;
-        pinnedTab = null;
-        viewed.clear();
+        if (!upgrading) {
+          manualQueue = undefined;
+          pinnedTab = null;
+          viewed.clear();
+          savedScroll.clear();
+        }
       } else if (currentPart !== part) {
         pinnedTab = tab;
       }
       currentPart = part;
+      if (replyTarget) viewed.add('comments');
       move(find('.up-panel-container'),left);
       const desc = find('.video-desc-container');
       if (desc !== description) {
@@ -849,7 +869,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
-      tab = pinnedTab || (body && body !== '-' ? 'info' : 'comments');
+      tab = pinnedTab || (replyTarget ? 'comments' : body && body !== '-' ? 'info' : 'comments');
       // 只取出灰条三项，榜单、版权等可变内容留在原生组件内，独立于简介正文。
       move(find('.video-info-meta'),extras);
       for (const item of extras.querySelectorAll('.video-info-detail-list > :is(.view,.dm,.pubdate-ip)')) {
@@ -880,6 +900,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         render();
       },
       destroy() {
+        saveVisibleScroll();
         if (commentFrame) cancelAnimationFrame(commentFrame);
         if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
@@ -966,6 +987,7 @@ body[data-bl-active] .video-tool-more-dropdown {
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
+  window.addEventListener('hashchange',schedule);
   window.navigation?.addEventListener('currententrychange',schedule);
   // 兼容缺少 Navigation API 的浏览器，并为延迟挂载的 Shadow DOM 兜底。
   setInterval(() => {
