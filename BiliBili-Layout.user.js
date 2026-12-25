@@ -669,8 +669,9 @@ body[data-bl-active] .video-tool-more-dropdown {
       render();
     }
 
-    let toolbarMenu, followButton;
+    let toolbarMenu, followButton, chargeButton;
     const followObserver = new MutationObserver(syncFans);
+    const chargeObserver = new MutationObserver(schedule);
     function syncFans() {
       const up = find('.up-panel-container .up-info-container');
       const button = up?.querySelector('.follow-btn');
@@ -703,8 +704,18 @@ body[data-bl-active] .video-tool-more-dropdown {
         }
       }
       toolbarMenu = menu;
+      const charge = toolbarMenu?.querySelector(':scope > .new-charge-btn') ||
+        find('.up-panel-container .new-charge-btn');
+      if (charge !== chargeButton) {
+        chargeObserver.disconnect();
+        chargeButton = charge;
+        if (charge) chargeObserver.observe(charge, {attributeFilter:['class']});
+      }
+      if (charge && !charge.classList.contains('charge-btn-loaded') && moves.get(charge)?.parent === toolbarMenu) {
+        restore(charge, moves.get(charge));
+      }
       if (menu) {
-        move(right.querySelector(':scope > .video-watchlater'), menu);
+        move(right?.querySelector(':scope > .video-watchlater'), menu);
         const watch = menu.querySelector(':scope > .video-watchlater');
         for (const selector of ['.video-toolbar-right > .video-note','.video-toolbar-right > .video-complaint','.up-panel-container :is(.old-charge-btn,.new-charge-btn.charge-btn-loaded)']) {
           move(find(selector), menu, watch);
@@ -836,6 +847,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         manualQueue = undefined;
         pinnedTab = null;
         viewed.clear();
+        expandedList = null;
       } else if (currentPart !== part) {
         pinnedTab = tab;
       }
@@ -890,6 +902,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         dirtyComments.clear();
         pendingComments.clear();
         followObserver.disconnect();
+        chargeObserver.disconnect();
         for (const [el, entry] of [...moves].reverse()) restore(el, entry);
         for (const el of [...owned].reverse()) el.remove();
         owned.clear();
@@ -952,15 +965,20 @@ body[data-bl-active] .video-tool-more-dropdown {
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
-  function hasElement(nodes) {
-    for (const n of nodes) if (n.nodeType === 1 && !layout?.placed(n)) return true;
+  function hasElement(nodes, selector) {
+    for (const n of nodes) {
+      if (n.nodeType === 1 && !layout?.placed(n) &&
+        (!selector || n.matches(selector) || n.querySelector(selector))) return true;
+    }
     return false;
   }
-  // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时。
+  // 只监听结构和播放模式变化，忽略逐帧弹幕、进度与倒计时；仅放行辅助区折叠头挂载。
   const observer = new MutationObserver(records => {
-    if (records.some(r => r.type === 'attributes' ||
-      (r.target.nodeType === 1 && !r.target.closest('.bpx-player-video-area,.bpx-player-auxiliary,.bpx-player-tooltip-area') &&
-        (hasElement(r.addedNodes) || hasElement(r.removedNodes))))) schedule();
+    if (records.some(r => r.type === 'attributes' || (r.target.nodeType === 1 && (
+      !r.target.closest('.bpx-player-video-area,.bpx-player-auxiliary,.bpx-player-tooltip-area')
+        ? (hasElement(r.addedNodes) || hasElement(r.removedNodes))
+        : (r.target.closest('.bpx-player-auxiliary') && hasElement(r.addedNodes, '.bui-collapse-header'))
+    )))) schedule();
   });
   observer.observe(document.body,{subtree:true,childList:true,attributes:true,
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});

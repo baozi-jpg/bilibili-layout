@@ -813,3 +813,81 @@ test('延迟挂载的操作栏补上样式，移出评论区的组件不再处�
   await page.waitForFunction(() => late.shadowRoot.adoptedStyleSheets.length === 1, null, {timeout:4500});
   assert.equal(await page.evaluate(() => removed.shadowRoot.adoptedStyleSheets.length), 0);
 });
+
+test('停留在弹幕标签时辅助区异步挂载折叠头或换视频复用折叠头均自动展开，且忽略逐帧弹幕行', async t => {
+  const page = await setup(t);
+  await page.locator('#danmukuBox').evaluate(box => {
+    box.innerHTML = '<div class="danmaku-wrap"><div class="bpx-player-auxiliary"></div></div>';
+  });
+  await page.click('#bl-tab-dm');
+  await settle(page);
+
+  await page.evaluate(() => {
+    window.__dmClicks = 0;
+    const aux = document.querySelector('.bpx-player-auxiliary');
+    aux.innerHTML = '<div class="bui-collapse-wrap bui-collapse-wrap-folded">' +
+      '<div class="bui-collapse-header">弹幕列表</div><div class="bui-collapse-body"></div></div>';
+    const header = aux.querySelector('.bui-collapse-header');
+    header.addEventListener('click', () => {
+      window.__dmClicks++;
+      header.closest('.bui-collapse-wrap').classList.remove('bui-collapse-wrap-folded');
+    });
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+
+  // 同视频内用户手动折叠且辅助区不断追加弹幕行时，不触发重排或强行重开。
+  await page.evaluate(() => {
+    document.querySelector('.bui-collapse-wrap').classList.add('bui-collapse-wrap-folded');
+    window.__renders = 0;
+    new MutationObserver(() => window.__renders++).observe(
+      document.getElementById('bl-tab-dm'), { attributeFilter: ['aria-selected'] });
+    document.querySelector('.bui-collapse-body').insertAdjacentHTML('beforeend', '<div class="dm-row">弹幕</div>');
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+  assert.equal(await page.evaluate(() => window.__renders), 0);
+
+  // 切换到新视频并打开弹幕标签时，即使复用同一折叠头节点也会重新自动展开一次。
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/'));
+  await settle(page);
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 2);
+});
+
+test('新版充电按钮仅异步切换类名时移入更多菜单，失活或退出普通模式后还原', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div class="new-charge-btn">充电</div></div>
+      <div class="video-toolbar-container">
+        <div class="video-toolbar-right">
+          <div class="video-watchlater">稍后再看</div>
+          <div class="video-tool-more"><span class="video-tool-more-icon" aria-describedby="more-pop"></span></div>
+        </div>
+      </div>`);
+    document.body.insertAdjacentHTML('beforeend', '<div id="more-pop"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 0);
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.add('charge-btn-loaded'));
+  await settle(page);
+  const order = await page.evaluate(() =>
+    [...document.querySelectorAll('#more-pop .video-tool-more-dropdown > *')].map(el => el.textContent));
+  assert.deepEqual(order, ['充电', '稍后再看']);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.remove('charge-btn-loaded'));
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 0);
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.add('charge-btn-loaded'));
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 1);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+});
