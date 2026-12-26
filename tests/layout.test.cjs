@@ -879,3 +879,62 @@ test('无参播单入口后续补齐首条 bvid 时保留已选标签与收起�
   assert.equal(await page.isVisible('.action-list-body'), true);
   assert.equal(await page.isVisible('.bl-panel:not([hidden])'), false);
 });
+
+test('评论入口只接受有效数字 ID，手动切换后不被仍在地址栏的锚点抢回', async t => {
+  const page = await setup(t, pod, 'video/BV1/#reply123abc');
+  assert.equal(await page.isVisible('#bl-panel-info'), true);
+  for (const url of ['?seek_rpid=', '?seek_rpid=bad', '?seek_rpid=0', '#reply0']) {
+    await page.evaluate(url => history.replaceState(null, '', '/video/BV1/' + url), url);
+    await settle(page);
+    assert.equal(await page.isVisible('#bl-panel-info'), true);
+  }
+  await page.evaluate(() => { location.hash = 'reply123'; });
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), true);
+  await page.click('#bl-tab-videos');
+  await page.evaluate(() => document.body.append(document.createElement('i')));
+  await settle(page);
+  assert.equal(await page.isVisible('#bl-panel-videos'), true);
+});
+
+test('评论链接进入播单时先显示评论，用户仍能展开队列，普通下一项按默认显示', async t => {
+  const page = await setup(t, queue, 'list/1?bvid=BV1&seek_rpid=123');
+  assert.equal(await page.isVisible('#commentapp'), true);
+  await page.click('.action-list-header .bl-fold');
+  await page.evaluate(() => document.body.append(document.createElement('i')));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  await page.click('#bl-tab-videos');
+  await page.evaluate(() => history.pushState(null, '', '/list/1?bvid=BV2'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+});
+
+test('无参播单分两步补齐同一条 oid、bvid 后保留手动选择，不套用到其他项', async t => {
+  const page = await setup(t, queue, 'list/1');
+  await page.click('#bl-tab-videos');
+  for (const query of ['?oid=101', '?oid=101&bvid=BV1', '?bvid=BV1']) {
+    await page.evaluate(q => history.replaceState(null, '', q), query);
+    await settle(page);
+    assert.equal(await page.isVisible('#bl-panel-videos'), true);
+  }
+  await page.evaluate(() => history.pushState(null, '', '?oid=102&bvid=BV2'));
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+});
+
+test('右栏外壳被替换时保留当前简介滚动位置，换视频后清除', async t => {
+  const page = await setup(t);
+  await page.locator('.basic-desc-info').evaluate(el => {
+    el.insertAdjacentHTML('beforeend', '<div style="height:2400px">长简介</div>');
+  });
+  await settle(page);
+  await page.locator('#bl-panel-info').evaluate(el => { el.scrollTop = 375; });
+  await settle(page);
+  await page.locator('.right-container-inner').evaluate(el => el.replaceWith(el.cloneNode(false)));
+  await settle(page);
+  assert.equal(await page.locator('#bl-panel-info').evaluate(el => el.scrollTop), 375);
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/'));
+  await settle(page);
+  assert.equal(await page.locator('#bl-panel-info').evaluate(el => el.scrollTop), 0);
+});
