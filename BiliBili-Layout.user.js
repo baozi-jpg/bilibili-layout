@@ -392,8 +392,10 @@ body[data-bl-active] .video-tool-more-dropdown {
   let currentPod, manualPod;
   // 播单中的分 P 属于同一项。换项才重新展开队列。
   let currentItem, manualQueue;
+  const savedScroll = new Map();
   function itemKey(params = new URLSearchParams(location.search)) {
-    return location.pathname.replace(/\/$/, '') + ':' + (params.get('bvid') || params.get('oid') || '');
+    const path = location.pathname.replace(/\/$/, '');
+    return path.startsWith('/video/') ? path : path + ':' + (params.get('bvid') || params.get('oid') || '');
   }
   function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
@@ -477,21 +479,45 @@ body[data-bl-active] .video-tool-more-dropdown {
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', '视频详情');
     const panels = {}, buttons = {};
-    const viewed = new Set();
-    let open = '', queue, pod, parts, activeRow, lastVisible;
+    const scrollerOf = key => key === 'comments' ? find('#commentapp') : key === 'dm' ? find('#danmukuBox') : panels[key];
+    let open = '', visibleTab = '', queue, pod, parts, activeRow, lastVisible;
+    let visibleScroller, replyTarget;
+    // 右栏可能先被站点移除，等到 destroy 时再读取已断开的面板只能得到 0。
+    function saveVisibleScroll() {
+      if (visibleScroller?.isConnected) savedScroll.set(visibleTab, visibleScroller.scrollTop);
+    }
+    function stopTrackingScroll() {
+      visibleScroller?.removeEventListener('scroll', saveVisibleScroll);
+      visibleScroller = null;
+    }
     function revealActive() {
-      let active;
-      if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
-      if (open === 'parts') active = parts?.querySelector('.multip-list-item-active');
-      if (open === 'queue') active = activeRow;
-      if (active && active !== lastVisible) {
-        active.scrollIntoView({block:'center', container:'nearest', behavior:'instant'});
+      let scroller, active;
+      if (open === 'pod') {
+        scroller = pod?.querySelector('.video-pod__body');
+        active = scroller?.querySelector('.active');
+      } else if (open === 'parts') {
+        scroller = queue?.querySelector('.action-list-body');
+        active = parts?.querySelector('.multip-list-item-active');
+      } else if (open === 'queue') {
+        scroller = queue?.querySelector('.action-list');
+        active = activeRow;
+      }
+      if (scroller && active && active !== lastVisible) {
+        const box = scroller.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        scroller.scrollTop += item.top + item.height / 2 - (box.top + box.height / 2);
       }
       lastVisible = active;
     }
     function render() {
+      const nextVisible = open === 'queue' ? '' : tab;
+      const scroller = nextVisible ? scrollerOf(nextVisible) : null;
+      if (visibleScroller !== scroller) {
+        saveVisibleScroll();
+        stopTrackingScroll();
+      }
       for (const key of Object.keys(labels)) {
-        const active = open !== 'queue' && key === tab;
+        const active = key === nextVisible;
         panels[key].hidden = !active;
         buttons[key].setAttribute('aria-selected', String(active));
         buttons[key].tabIndex = key === tab ? 0 : -1;
@@ -507,12 +533,16 @@ body[data-bl-active] .video-tool-more-dropdown {
       next.hidden = !queue || !!open || !next.textContent;
       revealActive();
       alignWidgets();
-      // 隐藏时设置 scrollTop 无效，换视频后等各标签首次显示再归零。
-      if (!panels[tab].hidden && !viewed.has(tab)) {
-        viewed.add(tab);
-        const scroller = tab === 'comments' ? find('#commentapp') : tab === 'dm' ? find('#danmukuBox') : panels[tab];
-        scroller?.scrollTo(0,0);
+      // 隐藏或退出双栏会丢失容器滚动位置，同一视频按标签恢复，换视频后首次显示再归零。
+      if (scroller && scroller !== visibleScroller) {
+        // 首次进入指定回复时让站点负责定位。
+        if (nextVisible !== 'comments' || !replyTarget || savedScroll.has(nextVisible)) {
+          scroller.scrollTop = savedScroll.get(nextVisible) ?? 0;
+        }
+        scroller.addEventListener('scroll', saveVisibleScroll);
       }
+      visibleTab = nextVisible;
+      visibleScroller = scroller;
       syncComments();
     }
     function select(key) {
@@ -626,9 +656,29 @@ body[data-bl-active] .video-tool-more-dropdown {
         pod.querySelector('.bl-fold')?.click();
       }
     });
+    // 新旧空间合集使用相同的数字 ID。标题栏还可能有作者、活动等无关链接。
+    function podKey(path) {
+      let pending = false;
+      for (const link of pod.querySelectorAll('.video-pod__header a')) {
+        const raw = link.getAttribute('href')?.trim();
+        if (!raw || /^(?:#|javascript:)/i.test(raw)) {
+          pending = true;
+          continue;
+        }
+        if (link.origin !== location.origin && link.hostname !== 'space.bilibili.com') continue;
+        const params = new URLSearchParams(link.search);
+        const sid = params.get('sid');
+        if (/^\d+$/.test(sid)) return 'season:' + sid;
+        const list = link.pathname.match(/^\/\d+\/lists\/(\d+)\/?$/);
+        if (list && params.get('type') === 'season') return 'season:' + list[1];
+      }
+      return pending && currentPod?.startsWith('season:') ? currentPod : path;
+    }
     // 连播可能只更新当前行的 class，或稍后才给合集标题补上链接。
+    let activeItem;
     const listObserver = new MutationObserver(records => {
       if (records.some(r => r.attributeName === 'href' ? r.target.closest('.video-pod__header') :
+        r.target === activeItem || r.target === lastVisible ||
         r.target.matches('.active,.siglep-active,.singlep-active,.multip-list-item-active'))) schedule();
     });
     function syncQueues() {
@@ -641,29 +691,27 @@ body[data-bl-active] .video-tool-more-dropdown {
         if (queue) listObserver.observe(queue, {subtree:true,attributeFilter:['class']});
         if (pod) listObserver.observe(pod, {subtree:true,attributeFilter:['class','href']});
       }
-      const active = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
-      parts = active?.closest('.multip-list');
+      activeItem = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
+      parts = activeItem?.closest('.multip-list');
       if (parts) {
         const items = [...parts.querySelectorAll('.multip-list-item')];
-        setText(subTitle, '视频选集（' + (items.indexOf(active) + 1) + '/' + items.length + '）');
+        setText(subTitle, '视频选集（' + (items.indexOf(activeItem) + 1) + '/' + items.length + '）');
         foldButton(sub, 'parts', '视频选集');
       }
-      activeRow = active?.closest('.action-list-item-wrap');
+      activeRow = activeItem?.closest('.action-list-item-wrap');
       const nextTitle = activeRow?.nextElementSibling?.querySelector('.main .title');
       setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
       if (pod && !queue) {
-        const link = pod.querySelector('.video-pod__header a[href*="sid="]');
-        const sid = link && new URLSearchParams(link.search).get('sid');
-        const key = sid ? 'sid:' + sid : location.pathname.replace(/\/$/, '');
-        if (currentPod !== key) {
-          currentPod = key;
-          manualPod = undefined;
-        }
+        const path = location.pathname.replace(/\/$/, '');
+        const key = podKey(path);
+        // 当前视频首次补全合集链接时，保留已做出的选择。
+        if (currentPod !== key && currentPod !== path) manualPod = undefined;
+        currentPod = key;
         open = (manualPod ?? expandPod) ? 'pod' : '';
       } else {
-        open = queue ? (manualQueue ?? 'queue') : '';
+        open = queue ? (manualQueue ?? (replyTarget ? '' : 'queue')) : '';
       }
       if ((open === 'pod' && !pod) || (open === 'parts' && !parts)) open = '';
       render();
@@ -842,12 +890,20 @@ body[data-bl-active] .video-tool-more-dropdown {
       const params = new URLSearchParams(location.search);
       const item = itemKey(params);
       const part = params.get('p') || '1';
+      replyTarget = /^#reply[1-9]\d*$/i.test(location.hash) || /^[1-9]\d*$/.test(params.get('seek_rpid'));
       if (currentItem !== item) {
+        // 播单首项可能先没有参数，再依次补上 oid、bvid。
+        const prefix = location.pathname.replace(/\/$/, '') + ':';
+        const upgrading = currentItem === prefix ||
+          (params.has('oid') && currentItem === prefix + params.get('oid'));
         currentItem = item;
-        manualQueue = undefined;
-        pinnedTab = null;
-        viewed.clear();
-        expandedList = null;
+        if (!upgrading) {
+          manualQueue = undefined;
+          pinnedTab = null;
+          stopTrackingScroll();
+          savedScroll.clear();
+          expandedList = null;
+        }
       } else if (currentPart !== part) {
         pinnedTab = tab;
       }
@@ -861,7 +917,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
       move(desc,panels.info,panels.info.firstChild);
       const body = desc?.querySelector('.basic-desc-info')?.textContent.trim();
-      tab = pinnedTab || (body && body !== '-' ? 'info' : 'comments');
+      tab = pinnedTab || (!replyTarget && body && body !== '-' ? 'info' : 'comments');
       // 只取出灰条三项，榜单、版权等可变内容留在原生组件内，独立于简介正文。
       move(find('.video-info-meta'),extras);
       for (const item of extras.querySelectorAll('.video-info-detail-list > :is(.view,.dm,.pubdate-ip)')) {
@@ -892,6 +948,8 @@ body[data-bl-active] .video-tool-more-dropdown {
         render();
       },
       destroy() {
+        saveVisibleScroll();
+        stopTrackingScroll();
         if (commentFrame) cancelAnimationFrame(commentFrame);
         if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
@@ -984,6 +1042,7 @@ body[data-bl-active] .video-tool-more-dropdown {
     attributeFilter:['data-screen','aria-describedby','data-server-rendered']});
   document.addEventListener('fullscreenchange',schedule);
   window.addEventListener('popstate',schedule);
+  window.addEventListener('hashchange',schedule);
   window.navigation?.addEventListener('currententrychange',schedule);
   // 兼容缺少 Navigation API 的浏览器，并为延迟挂载的 Shadow DOM 兜底。
   setInterval(() => {
