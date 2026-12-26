@@ -961,9 +961,11 @@ test('同一视频切换宽屏或全屏后保留评论和弹幕滚动位置，�
   await page.click('#bl-tab-dm');
   await page.locator('#danmukuBox').evaluate(el => { el.scrollTop = 280; });
 
-  await screen(page, 'wide');
-  await screen(page, 'normal');
-  assert.equal(await page.locator('#danmukuBox').evaluate(el => el.scrollTop), 280);
+  for (const mode of ['wide','web','full']) {
+    await screen(page, mode);
+    await screen(page, 'normal');
+    assert.equal(await page.locator('#danmukuBox').evaluate(el => el.scrollTop), 280);
+  }
   await page.click('#bl-tab-comments');
   assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 360);
 
@@ -989,10 +991,14 @@ test('携带 #reply 锚点或 seek_rpid 进入有简介的视频时默认显示�
   await screen(page, 'normal');
   assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 420);
 
-  await page.evaluate(() => history.pushState(null, '', '/video/BV2/?seek_rpid=999'));
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/?seek_rpid=999');
+    // 模拟站点已在这一帧完成新回复的定位。
+    document.querySelector('#commentapp').scrollTop = 615;
+  });
   await settle(page);
   assert.equal(await page.isVisible('#commentapp'), true);
-  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 420);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 615);
 
   await page.evaluate(() => history.pushState(null, '', '/video/BV3/'));
   await settle(page);
