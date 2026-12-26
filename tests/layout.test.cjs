@@ -1228,3 +1228,20 @@ test('更多菜单已有同名原生节点时只监听并归还从 UP 栏移入�
   await screen(page, 'wide');
   assert.equal(await page.locator('#more #native-charge').count(), 1);
 });
+
+test('站点启用平滑滚动时，展开长合集仍立即显示当前集且不干扰随后手动滚动', async t => {
+  const page = await setup(t);
+  const result = await page.evaluate(() => {
+    const body = document.querySelector('.video-pod__body');
+    body.style.scrollBehavior = 'smooth';
+    document.querySelector('.video-pod .bl-fold').click();
+    const visible = body.querySelector('.active').getBoundingClientRect().bottom <=
+      body.getBoundingClientRect().bottom + 1;
+    body.scrollTo({top:100, behavior:'instant'});
+    document.body.append(document.createElement('i'));
+    return visible;
+  });
+  assert.ok(result);
+  await settle(page);
+  assert.equal(await page.locator('.video-pod__body').evaluate(el => el.scrollTop), 100);
+});
