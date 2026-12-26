@@ -898,3 +898,54 @@ test('高亮条目外层存在 overflow:hidden 时仍能定位列表且不带动
   assert.ok(state.centerDelta < 2);
   assert.equal(state.winY, 120);
 });
+
+test('同一合集新旧链接共用开合状态，其他标题链接不能掩盖合集切换', async t => {
+  const page = await setup(t);
+  await page.click('.bl-fold');
+  await page.locator('.header-top a').evaluate(el => {
+    el.href = '//space.bilibili.com/42/lists/1/?type=season&from=video';
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+  await page.locator('.header-top').evaluate(el => {
+    el.insertAdjacentHTML('afterbegin','<a href="https://space.bilibili.com/42">作者</a>');
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+  await page.locator('.header-top a:last-of-type').evaluate(el => {
+    el.href = 'https://space.bilibili.com/42/channel/collectiondetail?sid=2';
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), false);
+});
+
+test('多 P 标题中的无关链接不让不同视频共享手动开合状态', async t => {
+  const page = await setup(t, pod.replace('/collection?sid=1', 'https://space.bilibili.com/42'));
+  await page.click('.bl-fold');
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/'));
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), false);
+});
+
+test('长播单与分 P 分别在自己的滚动区域内定位，移除高亮后不保留旧选集', async t => {
+  const row = '<div class="action-list-item-wrap" style="height:1000px"></div>';
+  const part = '<div class="multip-list-item" style="height:800px"></div>';
+  const longQueue = queue.replace('<div class="action-list">', '$&' + row)
+    .replace('class="action-list-item-wrap"><div class="main"', 'class="action-list-item-wrap" style="height:1000px"><div class="main"')
+    .replace('<div class="multip-list">', '<div class="multip-list" style="overflow:hidden">' + part)
+    .replace('<div class="multip-list-item">第二集</div>', part);
+  const page = await setup(t, longQueue, 'list/1?bvid=BV1');
+  const centered = el => {
+    const target = el.querySelector('.multip-list-item-active');
+    const item = el.matches('.action-list') ? target.closest('.action-list-item-wrap') : target;
+    const box = el.getBoundingClientRect(), rect = item.getBoundingClientRect();
+    return el.scrollTop > 0 && Math.abs(rect.top + rect.height / 2 - box.top - box.height / 2) < 2;
+  };
+  assert.ok(await page.locator('.action-list').evaluate(centered));
+  await page.click('.bl-sublist');
+  assert.ok(await page.locator('.action-list-body').evaluate(centered));
+  await page.locator('.multip-list-item-active').evaluate(el => el.classList.remove('multip-list-item-active'));
+  await settle(page);
+  assert.equal(await page.isVisible('.bl-sublist'), false);
+  assert.equal(await page.isVisible('.action-list-body'), false);
+});
