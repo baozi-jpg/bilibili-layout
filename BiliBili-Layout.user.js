@@ -487,12 +487,21 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
     }
     function revealActive() {
-      let active;
-      if (open === 'pod') active = pod?.querySelector('.video-pod__body .active');
-      if (open === 'parts') active = parts?.querySelector('.multip-list-item-active');
-      if (open === 'queue') active = activeRow;
-      if (active && active !== lastVisible) {
-        active.scrollIntoView({block:'center', container:'nearest', behavior:'instant'});
+      let scroller, active;
+      if (open === 'pod') {
+        scroller = pod?.querySelector('.video-pod__body');
+        active = scroller?.querySelector('.active');
+      } else if (open === 'parts') {
+        scroller = queue?.querySelector('.action-list-body');
+        active = parts?.querySelector('.multip-list-item-active');
+      } else if (open === 'queue') {
+        scroller = queue?.querySelector('.action-list');
+        active = activeRow;
+      }
+      if (scroller && active && active !== lastVisible) {
+        const box = scroller.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        scroller.scrollTop += item.top + item.height / 2 - (box.top + box.height / 2);
       }
       lastVisible = active;
     }
@@ -640,9 +649,29 @@ body[data-bl-active] .video-tool-more-dropdown {
         pod.querySelector('.bl-fold')?.click();
       }
     });
+    // 新旧空间合集使用相同的数字 ID。标题栏还可能有作者、活动等无关链接。
+    function podKey(path) {
+      let pending = false;
+      for (const link of pod.querySelectorAll('.video-pod__header a')) {
+        const raw = link.getAttribute('href')?.trim();
+        if (!raw || /^(?:#|javascript:)/i.test(raw)) {
+          pending = true;
+          continue;
+        }
+        if (link.origin !== location.origin && link.hostname !== 'space.bilibili.com') continue;
+        const params = new URLSearchParams(link.search);
+        const sid = params.get('sid');
+        if (/^\d+$/.test(sid)) return 'season:' + sid;
+        const list = link.pathname.match(/^\/\d+\/lists\/(\d+)\/?$/);
+        if (list && params.get('type') === 'season') return 'season:' + list[1];
+      }
+      return pending && currentPod?.startsWith('season:') ? currentPod : path;
+    }
     // 连播可能只更新当前行的 class，或稍后才给合集标题补上链接。
+    let activeItem;
     const listObserver = new MutationObserver(records => {
       if (records.some(r => r.attributeName === 'href' ? r.target.closest('.video-pod__header') :
+        r.target === activeItem || r.target === lastVisible ||
         r.target.matches('.active,.siglep-active,.singlep-active,.multip-list-item-active'))) schedule();
     });
     function syncQueues() {
@@ -655,26 +684,24 @@ body[data-bl-active] .video-tool-more-dropdown {
         if (queue) listObserver.observe(queue, {subtree:true,attributeFilter:['class']});
         if (pod) listObserver.observe(pod, {subtree:true,attributeFilter:['class','href']});
       }
-      const active = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
-      parts = active?.closest('.multip-list');
+      activeItem = queue?.querySelector('.siglep-active,.singlep-active,.multip-list-item-active');
+      parts = activeItem?.closest('.multip-list');
       if (parts) {
         const items = [...parts.querySelectorAll('.multip-list-item')];
-        setText(subTitle, '视频选集（' + (items.indexOf(active) + 1) + '/' + items.length + '）');
+        setText(subTitle, '视频选集（' + (items.indexOf(activeItem) + 1) + '/' + items.length + '）');
         foldButton(sub, 'parts', '视频选集');
       }
-      activeRow = active?.closest('.action-list-item-wrap');
+      activeRow = activeItem?.closest('.action-list-item-wrap');
       const nextTitle = activeRow?.nextElementSibling?.querySelector('.main .title');
       setText(next, nextTitle ? '列表下一项 · ' + nextTitle.textContent.trim() : '');
       foldButton(queue?.querySelector('.action-list-header'), 'queue', '播放队列');
       foldButton(pod?.querySelector('.video-pod__header .header-top'), 'pod', '选集');
       if (pod && !queue) {
-        const link = pod.querySelector('.video-pod__header a[href*="sid="]');
-        const sid = link && new URLSearchParams(link.search).get('sid');
-        const key = sid ? 'sid:' + sid : location.pathname.replace(/\/$/, '');
-        if (currentPod !== key) {
-          currentPod = key;
-          manualPod = undefined;
-        }
+        const path = location.pathname.replace(/\/$/, '');
+        const key = podKey(path);
+        // 当前视频首次补全合集链接时，保留已做出的选择。
+        if (currentPod !== key && currentPod !== path) manualPod = undefined;
+        currentPod = key;
         open = (manualPod ?? expandPod) ? 'pod' : '';
       } else {
         open = queue ? (manualQueue ?? 'queue') : '';
