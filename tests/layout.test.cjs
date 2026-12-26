@@ -1080,3 +1080,151 @@ test('右栏外壳被替换时保留当前简介滚动位置，换视频后清�
   await settle(page);
   assert.equal(await page.locator('#bl-panel-info').evaluate(el => el.scrollTop), 0);
 });
+
+test('停留在弹幕标签时辅助区异步挂载折叠头或换视频复用折叠头均自动展开，且忽略逐帧弹幕行', async t => {
+  const page = await setup(t);
+  await page.locator('#danmukuBox').evaluate(box => {
+    box.innerHTML = '<div class="danmaku-wrap"><div class="bpx-player-auxiliary"></div></div>';
+  });
+  await page.click('#bl-tab-dm');
+  await settle(page);
+
+  await page.evaluate(() => {
+    window.__dmClicks = 0;
+    const aux = document.querySelector('.bpx-player-auxiliary');
+    aux.innerHTML = '<div class="bui-collapse-wrap bui-collapse-wrap-folded">' +
+      '<div class="bui-collapse-header">弹幕列表</div><div class="bui-collapse-body"></div></div>';
+    const header = aux.querySelector('.bui-collapse-header');
+    header.addEventListener('click', () => {
+      window.__dmClicks++;
+      header.closest('.bui-collapse-wrap').classList.remove('bui-collapse-wrap-folded');
+    });
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+
+  // 同视频内用户手动折叠且辅助区不断追加弹幕行时，不触发重排或强行重开。
+  await page.evaluate(() => {
+    document.querySelector('.bui-collapse-wrap').classList.add('bui-collapse-wrap-folded');
+    window.__renders = 0;
+    new MutationObserver(() => window.__renders++).observe(
+      document.getElementById('bl-tab-dm'), { attributeFilter: ['aria-selected'] });
+    document.querySelector('.bui-collapse-body').insertAdjacentHTML('beforeend', '<div class="dm-row">弹幕</div>');
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 1);
+  assert.equal(await page.evaluate(() => window.__renders), 0);
+
+  // 切换到新视频并打开弹幕标签时，即使复用同一折叠头节点也会重新自动展开一次。
+  await page.evaluate(() => history.pushState(null, '', '/video/BV2/'));
+  await settle(page);
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.__dmClicks), 2);
+});
+
+test('新版充电按钮仅异步切换类名时移入更多菜单，失活或退出普通模式后还原', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const left = document.querySelector('.left-container');
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div class="new-charge-btn">充电</div></div>
+      <div class="video-toolbar-container">
+        <div class="video-toolbar-right">
+          <div class="video-watchlater">稍后再看</div>
+          <div class="video-tool-more"><span class="video-tool-more-icon" aria-describedby="more-pop"></span></div>
+        </div>
+      </div>`);
+    document.body.insertAdjacentHTML('beforeend', '<div id="more-pop"><div class="video-tool-more-dropdown"></div></div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 0);
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.add('charge-btn-loaded'));
+  await settle(page);
+  const order = await page.evaluate(() =>
+    [...document.querySelectorAll('#more-pop .video-tool-more-dropdown > *')].map(el => el.textContent));
+  assert.deepEqual(order, ['充电', '稍后再看']);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.remove('charge-btn-loaded'));
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 0);
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+
+  await page.locator('.new-charge-btn').evaluate(el => el.classList.add('charge-btn-loaded'));
+  await settle(page);
+  assert.equal(await page.locator('#more-pop .new-charge-btn').count(), 1);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.up-panel-container > .new-charge-btn').count(), 1);
+});
+
+test('无关辅助区或隐藏的弹幕列表插入折叠头时不重排，打开弹幕后才展开', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div class="bpx-player-auxiliary"></div>');
+    document.querySelector('#danmukuBox').innerHTML = '<div class="bpx-player-auxiliary"></div>';
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    window.renders = 0;
+    new MutationObserver(() => renders++).observe(
+      document.getElementById('bl-tab-dm'), { attributeFilter:['aria-selected'] });
+    for (const aux of document.querySelectorAll('.bpx-player-auxiliary')) {
+      aux.innerHTML = '<div class="bui-collapse-wrap-folded"><div class="bui-collapse-header"></div></div>';
+      aux.addEventListener('click', () => aux.classList.add('clicked'));
+    }
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => renders), 0);
+  assert.equal(await page.locator('.clicked').count(), 0);
+  await page.click('#bl-tab-dm');
+  assert.equal(await page.locator('#danmukuBox .clicked').count(), 1);
+  assert.equal(await page.locator('.clicked').count(), 1);
+});
+
+test('手动收起弹幕后同视频往返宽屏不重开，替换折叠头时自动展开新列表', async t => {
+  const page = await setup(t);
+  await page.locator('#danmukuBox').evaluate(box => {
+    window.clicks = 0;
+    box.innerHTML = '<div class="bpx-player-auxiliary"><div class="bui-collapse-wrap-folded">' +
+      '<div class="bui-collapse-header"></div></div></div>';
+    box.addEventListener('click', e => {
+      clicks++;
+      e.target.parentNode.classList.toggle('bui-collapse-wrap-folded');
+    });
+  });
+  await page.click('#bl-tab-dm');
+  await page.locator('.bui-collapse-header').evaluate(el => el.click());
+  assert.equal(await page.evaluate(() => clicks), 2);
+  await screen(page, 'wide');
+  await screen(page, 'normal');
+  assert.equal(await page.evaluate(() => clicks), 2);
+  await page.locator('.bui-collapse-header').evaluate(el => el.replaceWith(el.cloneNode()));
+  await settle(page);
+  assert.equal(await page.evaluate(() => clicks), 3);
+});
+
+test('更多菜单已有同名原生节点时只监听并归还从 UP 栏移入的充电按钮', async t => {
+  const page = await setup(t);
+  await page.locator('.left-container').evaluate(left => {
+    left.insertAdjacentHTML('beforeend', `
+      <div class="up-panel-container"><div id="up-charge" class="new-charge-btn">UP 充电</div></div>
+      <div class="video-toolbar-container"><div class="video-toolbar-right">
+        <div class="video-tool-more-icon" aria-describedby="more"></div>
+      </div></div>`);
+    document.body.insertAdjacentHTML('beforeend', `
+      <div id="more"><div class="video-tool-more-dropdown">
+        <div id="native-charge" class="new-charge-btn"></div>
+      </div></div>`);
+  });
+  await settle(page);
+  await page.locator('#up-charge').evaluate(el => el.classList.add('charge-btn-loaded'));
+  await settle(page);
+  assert.equal(await page.locator('#more #up-charge').count(), 1);
+  await page.locator('#up-charge').evaluate(el => { el.className = 'default-btn'; });
+  await settle(page);
+  assert.equal(await page.locator('.up-panel-container #up-charge').count(), 1);
+  await screen(page, 'wide');
+  assert.equal(await page.locator('#more #native-charge').count(), 1);
+});
