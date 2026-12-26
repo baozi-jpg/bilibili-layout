@@ -506,7 +506,9 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (scroller && active && active !== lastVisible) {
         const box = scroller.getBoundingClientRect();
         const item = active.getBoundingClientRect();
-        scroller.scrollTop += item.top + item.height / 2 - (box.top + box.height / 2);
+        const delta = item.top + item.height / 2 - (box.top + box.height / 2);
+        // B 站的长合集默认平滑滚动，展开时直接定位，不让动画追赶当前集。
+        scroller.scrollBy({top:delta, behavior:'instant'});
       }
       lastVisible = active;
     }
