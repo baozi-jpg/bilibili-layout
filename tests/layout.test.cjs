@@ -1245,3 +1245,98 @@ test('站点启用平滑滚动时，展开长合集仍立即显示当前集且�
   await settle(page);
   assert.equal(await page.locator('.video-pod__body').evaluate(el => el.scrollTop), 100);
 });
+
+async function installLazyComments(page, initialCount) {
+  await page.evaluate(initial => {
+    window.pageLoads = 0;
+    const host = document.querySelector('#commentapp bili-comments');
+    const root = host.attachShadow({ mode: 'open' });
+    let lazyIO, pagerIO;
+    window.loadLazyComments = count => {
+      lazyIO?.disconnect();
+      pagerIO?.disconnect();
+      root.innerHTML = '<div style="height:160px">加载中</div><div class="trigger" style="height:40px"></div>';
+      lazyIO = new IntersectionObserver(entries => {
+        if (!entries[0].isIntersecting) return;
+        lazyIO.disconnect();
+        const header = document.createElement('bili-comments-header-renderer');
+        header.attachShadow({ mode: 'open' }).innerHTML = `<span id="count">${count}</span>`;
+        const feed = document.createElement('div');
+        feed.style.height = '1200px';
+        feed.textContent = '评论列表';
+        const trigger = document.createElement('div');
+        trigger.className = 'trigger';
+        trigger.style.height = '40px';
+        root.replaceChildren(header, feed, trigger);
+        pagerIO = new IntersectionObserver(items => {
+          if (items[0].isIntersecting) window.pageLoads++;
+        });
+        pagerIO.observe(trigger);
+      });
+      lazyIO.observe(host);
+    };
+    window.loadLazyComments(initial);
+  }, initialCount);
+}
+
+test('默认简介标签下首屏和 SPA 切换视频均自动显示评论数，不误触发翻页且退出后恢复交互', async t => {
+  const page = await fixture(t);
+  await installLazyComments(page, '12345');
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
+  await page.waitForFunction(() => document.getElementById('bl-tab-comments').textContent === '评论 1.2万', null, { timeout: 1000 });
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), false);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.inert), true);
+  assert.equal(await page.locator('#commentapp').evaluate(el => getComputedStyle(el).overflowY), 'auto');
+  assert.equal(await page.evaluate(() => window.pageLoads), 0);
+
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.isVisible('#commentapp'), true);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.inert), false);
+  await page.locator('#commentapp').evaluate(el => { el.scrollTop = 300; });
+
+  await page.click('#bl-tab-info');
+  await page.setViewportSize({ width: 960, height: 720 });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div style="height:1200px"></div>');
+    scrollTo(0, 600);
+  });
+  await settle(page);
+  assert.ok(await page.evaluate(() => scrollY > 0));
+
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    window.loadLazyComments('567');
+  });
+  await page.waitForFunction(() => document.getElementById('bl-tab-comments').textContent === '评论 567', null, { timeout: 1000 });
+  await settle(page);
+  assert.equal(await page.isVisible('#commentapp'), false);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.inert), true);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 0);
+  assert.equal(await page.evaluate(() => window.pageLoads), 0);
+
+  await screen(page, 'wide');
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.inert), false);
+});
+
+test('播单默认展开队列时仍自动显示评论数，切到下一项后自动更新', async t => {
+  const page = await fixture(t, queue);
+  await installLazyComments(page, '88');
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
+  await page.waitForFunction(() => document.getElementById('bl-tab-comments').textContent === '评论 88', null, { timeout: 1000 });
+  await settle(page);
+  assert.equal(await page.isVisible('.action-list-body'), true);
+  assert.equal(await page.isVisible('#commentapp'), false);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.inert), true);
+  assert.equal(await page.evaluate(() => window.pageLoads), 0);
+
+  await page.evaluate(() => {
+    history.pushState(null, '', '?bvid=BV2');
+    window.loadLazyComments('321');
+  });
+  await page.waitForFunction(() => document.getElementById('bl-tab-comments').textContent === '评论 321', null, { timeout: 1000 });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.pageLoads), 0);
+});
