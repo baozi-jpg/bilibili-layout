@@ -1340,3 +1340,161 @@ test('播单默认展开队列时仍自动显示评论数，切到下一项后�
   await settle(page);
   assert.equal(await page.evaluate(() => window.pageLoads), 0);
 });
+
+test('复用 video-info-meta 后再次整体重建信息栏时不遗留重复旧数据', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => {
+    const info = document.createElement('div');
+    info.className = 'video-info-container';
+    info.append(document.querySelector('.video-info-meta'));
+    document.querySelector('.video-info-container').replaceWith(info);
+  });
+  await settle(page);
+  await page.locator('.video-info-container').evaluate(el => {
+    el.outerHTML = '<div class="video-info-container"><div class="video-info-meta">' +
+      '<div class="video-info-detail-list"><span class="view">最新播放量</span></div></div></div>';
+  });
+  await settle(page);
+  assert.deepEqual(await page.locator('.bl-meta .view').allTextContents(), ['最新播放量']);
+  await screen(page, 'wide');
+  assert.deepEqual(await page.locator('.video-info-container .view').allTextContents(), ['最新播放量']);
+});
+
+test('缺少 rcmd-tab 时迁移 recommend-list-v1，且右栏未迁移节点不插在标签栏上方', async t => {
+  const page = await setup(t);
+  await page.locator('.right-container-inner').evaluate(side => {
+    side.insertAdjacentHTML('afterbegin',
+      '<div class="unmoved-card" style="height:60px">其他卡片</div><div class="recommend-list-v1">推荐内容</div>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('#bl-panel-videos .recommend-list-v1').count(), 1);
+  const positions = await page.evaluate(() => ({
+    tabsTop: document.querySelector('.bl-tabs').getBoundingClientRect().top,
+    cardTop: document.querySelector('.unmoved-card').getBoundingClientRect().top
+  }));
+  assert.ok(positions.cardTop >= positions.tabsTop);
+});
+
+test('复用 bili-comments 切换视频后重置线程监听，隐藏时仅更新计数并注入评论头样式', async t => {
+  const page = await setupComments(t);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() => main.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    const newHeader = document.createElement('bili-comments-header-renderer');
+    newHeader.attachShadow({ mode: 'open' }).innerHTML = '<span id="count">200</span>';
+    const newThread = makeThread();
+    const commentsRoot = document.querySelector('#commentapp bili-comments').shadowRoot;
+    commentsRoot.replaceChildren(newHeader, newThread);
+    window.newHeader = newHeader;
+    window.newThread = newThread;
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('#bl-panel-info'), true);
+  assert.equal(await page.innerText('#bl-tab-comments'), '评论 200');
+  assert.equal(await page.evaluate(() => newHeader.shadowRoot.adoptedStyleSheets.length), 1);
+  assert.equal(await page.evaluate(() =>
+    newThread.shadowRoot.firstChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 0);
+
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.evaluate(() =>
+    newThread.shadowRoot.firstChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
+});
+
+test('root 行内样式被重写时无需 resize 事件即自愈，顶部新增横幅后同步更新高度与发送栏对齐', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  const before = await page.evaluate(() => {
+    const root = document.querySelector('[data-bl-layout]');
+    return {
+      width: root.style.getPropertyValue('--bl-width'),
+      height: parseFloat(root.style.getPropertyValue('--bl-height'))
+    };
+  });
+  await page.evaluate(() => {
+    document.querySelector('[data-bl-layout]').style.cssText = 'color: red';
+  });
+  await settle(page);
+  assert.equal(await page.locator('[data-bl-layout]').evaluate(el => el.style.getPropertyValue('--bl-width')), before.width);
+
+  await page.evaluate(() => {
+    const app = document.getElementById('app');
+    app.insertAdjacentHTML('afterbegin', '<div class="top-banner" style="height:100px"></div>');
+  });
+  await settle(page);
+  const after = await page.evaluate(() => {
+    const root = document.querySelector('[data-bl-layout]');
+    const slot = document.querySelector('.bl-send-slot').getBoundingClientRect();
+    const send = document.querySelector('.bpx-player-sending-area').getBoundingClientRect();
+    return {
+      height: parseFloat(root.style.getPropertyValue('--bl-height')),
+      delta: Math.abs(slot.top - send.top)
+    };
+  });
+  assert.ok(after.height < before.height);
+  assert.ok(after.delta < 1);
+
+  await screen(page, 'wide');
+  assert.equal(await page.locator('#mirror-vdcon').evaluate(el => el.style.color), 'red');
+});
+
+test('评论和弹幕模式下不把左栏锁进低 z-index 层叠上下文，评论浮层单独抬高', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-comments');
+  assert.equal(await page.locator('[data-bl-left]').evaluate(el => getComputedStyle(el).zIndex), 'auto');
+  assert.equal(await page.locator('#commentapp').evaluate(el => getComputedStyle(el).zIndex), '3');
+  await page.click('#bl-tab-dm');
+  await screen(page, 'mini');
+  assert.equal(await page.locator('[data-bl-left]').evaluate(el => getComputedStyle(el).zIndex), 'auto');
+  assert.equal(await page.locator('#playerWrap').evaluate(el => getComputedStyle(el).zIndex), 'auto');
+});
+
+test('弹幕发送栏同步实际高度到占位槽，窄右栏下设置弹窗不溢出视口右边界', async t => {
+  const page = await setup(t);
+  await page.setViewportSize({ width: 1080, height: 800 });
+  await page.evaluate(() => {
+    const send = document.querySelector('.bpx-player-sending-area');
+    send.innerHTML = '<div style="height:104px">发送栏内容</div>' +
+      '<div class="bpx-player-dm-setting-wrap" style="position:absolute;width:360px;height:120px">弹幕设置</div>';
+  });
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  const state = await page.evaluate(() => {
+    const slot = document.querySelector('.bl-send-slot').getBoundingClientRect();
+    const wrap = document.querySelector('.bpx-player-dm-setting-wrap').getBoundingClientRect();
+    return { slotHeight: Math.round(slot.height), wrapRight: wrap.right, viewportWidth: innerWidth };
+  });
+  assert.equal(state.slotHeight, 104);
+  assert.ok(state.wrapRight <= state.viewportWidth + 1);
+});
+
+test('zero-height 列表不锁死定位、零高度滚动容器不覆盖位置，导航未同步前折叠按钮仍生效', async t => {
+  const page = await setup(t, pod, 'video/BV1/');
+  await page.locator('.video-pod__body').evaluate(el => { el.style.display = 'none'; });
+  await page.click('.bl-fold');
+  await page.locator('.video-pod__body').evaluate(el => { el.style.display = ''; });
+  await page.click('.bl-fold');
+  await page.click('.bl-fold');
+  const podBody = page.locator('.video-pod__body');
+  assert.ok(await podBody.evaluate(el => el.scrollTop > 0));
+
+  await page.locator('.basic-desc-info').evaluate(el => {
+    el.insertAdjacentHTML('beforeend', '<div style="height:2400px">长简介</div>');
+  });
+  await settle(page);
+  await page.locator('#bl-panel-info').evaluate(el => { el.scrollTop = 320; });
+  await settle(page);
+  await page.locator('#bl-panel-info').evaluate(el => { el.style.display = 'none'; });
+  await screen(page, 'wide');
+  await screen(page, 'normal');
+  assert.equal(await page.locator('#bl-panel-info').evaluate(el => el.scrollTop), 320);
+
+  await page.evaluate(() => {
+    history.pushState(null, '', '/video/BV2/');
+    document.querySelector('.video-pod__header a').href = '/collection?sid=2';
+    document.querySelector('.bl-fold').click();
+  });
+  await settle(page);
+  assert.equal(await page.isVisible('.video-pod__body'), true);
+});
