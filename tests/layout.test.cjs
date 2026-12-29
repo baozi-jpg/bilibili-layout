@@ -820,6 +820,122 @@ test('长评论列表只在首次打开时全量扫描，新增回复和普通�
     replies.lastChild.shadowRoot.firstChild.shadowRoot.adoptedStyleSheets.length), 1);
 });
 
+// 保持站点的 Shadow DOM 边界。回复是平铺的，末尾还有一个非回复的分页节点。
+async function setupThread(t) {
+  const page = await setupComments(t);
+  await page.setViewportSize({width:1920,height:1080});
+  await page.evaluate(() => {
+    const wrap = document.createElement('div');
+    wrap.id = 'replies';
+    replies.host.replaceWith(wrap);
+    wrap.append(replies.host);
+    main.host.id = 'comment';
+    main.innerHTML = `<style>
+      #body { position:relative; padding:22px 0 0 80px }
+      #user-avatar { position:absolute; left:20px; top:22px; width:48px; height:48px }
+      #content { font-size:var(--bili-comments-font-size-content,16px); line-height:var(--bili-comments-line-height-content,26px) }
+    </style><div id="body"><a id="user-avatar" href="#avatar"></a>
+      <div id="header">主评论</div><div id="content">第一行<br>第二行</div></div>`;
+    replies.innerHTML = `<div id="expander"><div id="expander-contents"><div id="expander-footer">展开</div></div></div>`;
+    const list = replies.querySelector('#expander-contents');
+    function row(id, parent) {
+      const el = makeReply();
+      el.data = {rpid_str:id,parent_str:parent,root_str:'1'};
+      const shadow = el.shadowRoot;
+      shadow.innerHTML = `<style>
+        #body { position:relative; padding:8px 0 8px 34px }
+        #user-avatar { position:absolute; width:24px; height:24px }
+      </style><div id="body"><div id="main">
+        <bili-comment-user-info><a id="user-avatar" href="#reply-avatar"></a></bili-comment-user-info>
+        <bili-rich-text>回复 @测试用户：正文</bili-rich-text>
+      </div><div id="footer"></div></div>`;
+      shadow.querySelector('bili-comment-user-info').attachShadow({mode:'open'}).innerHTML =
+        '<div id="info"><slot></slot><span id="user-name">测试用户</span></div>';
+      const actions = makeActions();
+      actions.shadowRoot.innerHTML = `<style>:host { display:flex; align-items:center }</style>
+        <div id="pubdate">2026-12-26 15:23　IP属地：内蒙古</div>
+        <button id="like">赞 45160</button><button id="dislike">踩</button>
+        <button id="reply">回复</button><button id="more">⋮</button>`;
+      shadow.querySelector('#footer').append(actions);
+      return el;
+    }
+    const a = row('9007199254740992','1'), b = row('9007199254740993',a.data.rpid_str);
+    list.prepend(a,b);
+    Object.assign(window,{list,row,a,b});
+  });
+  await page.click('#bl-tab-comments');
+  await settle(page);
+  return page;
+}
+
+test('头像与引导线对齐，宽栏追回复缩进，窄栏还原单级，退出双栏恢复原生样式', async t => {
+  const page = await setupThread(t);
+  const geometry = () => page.evaluate(() => {
+    const avatar = main.querySelector('#user-avatar').getBoundingClientRect();
+    const face = node => node.shadowRoot.querySelector('#user-avatar').getBoundingClientRect();
+    const author = a.shadowRoot.querySelector('bili-comment-user-info');
+    const text = a.shadowRoot.querySelector('bili-rich-text');
+    const actions = b.shadowRoot.querySelector('bili-comment-action-buttons-renderer').shadowRoot;
+    const y = id => actions.querySelector(id).getBoundingClientRect().top;
+    const trunk = getComputedStyle(main.host,'::after');
+    const arm = getComputedStyle(a,'::before');
+    return {
+      sizes:[avatar.width,face(a).width], offset:face(b).left-face(a).left,
+      bodyLeft:main.querySelector('#content').getBoundingClientRect().left-main.querySelector('#body').getBoundingClientRect().left,
+      split:text.getBoundingClientRect().top >= author.getBoundingClientRect().bottom,
+      fonts:[getComputedStyle(main.querySelector('#content')).fontSize,getComputedStyle(text).fontSize],
+      center:parseFloat(trunk.left) === avatar.width / 2 &&
+        parseFloat(arm.height) === face(a).top + face(a).height / 2 - a.getBoundingClientRect().top,
+      pointer:arm.pointerEvents, end:getComputedStyle(b,'::after').display,
+      trunk:trunk.content, actionsTogether:y('#like') === y('#reply'), stacked:y('#like') > y('#pubdate') + 12
+    };
+  });
+  assert.deepEqual(await geometry(), { sizes:[36,24], offset:36, bodyLeft:48, split:true,
+    fonts:['15px','14px'],center:true,pointer:'none',end:'none',trunk:'""',actionsTogether:true,stacked:false });
+  await page.setViewportSize({width:1140,height:760});
+  await settle(page);
+  const narrow = await geometry();
+  assert.equal(narrow.offset,0);
+  assert.equal(narrow.stacked,true);
+  assert.equal(narrow.actionsTogether,true);
+  assert.equal(narrow.center,true);
+  assert.equal(await page.evaluate(() => list.children[1] === b && b.data.parent_str === a.data.rpid_str),true);
+  await screen(page,'wide');
+  const native = await geometry();
+  assert.equal(native.trunk,'none');
+  assert.equal(native.sizes[0],48);
+  assert.equal(native.bodyLeft,80);
+});
+
+test('楼中楼增删、翻页和乱序时只连接相邻父项，不移动节点或接管按钮', async t => {
+  const page = await setupThread(t);
+  const children = () => page.evaluate(() => [...list.querySelectorAll('bili-comment-reply-renderer')]
+    .map(n => n.hasAttribute('data-bl-child')));
+  assert.deepEqual(await children(),[false,true]);
+  await page.evaluate(() => {
+    window.replied = 0;
+    b.shadowRoot.querySelector('bili-comment-action-buttons-renderer').shadowRoot
+      .querySelector('#reply').onclick = () => replied++;
+    list.lastElementChild.before(row('4',a.data.rpid_str),row('5','1'),row('6',a.data.rpid_str));
+  });
+  await settle(page);
+  assert.deepEqual(await children(),[false,true,true,false,false]);
+  await page.locator('bili-comment-reply-renderer').nth(1).locator('#reply').click();
+  assert.equal(await page.evaluate(() => replied),1);
+  await page.evaluate(() => { a.remove(); });
+  await settle(page);
+  assert.deepEqual(await children(),[false,false,false,false]);
+  await page.evaluate(() => { list.replaceChildren(list.lastElementChild); });
+  await settle(page);
+  assert.equal(await page.evaluate(() => getComputedStyle(main.host,'::after').content),'none');
+  await page.evaluate(() => { list.prepend(a,b); });
+  await settle(page);
+  assert.deepEqual(await children(),[false,true]);
+  await page.evaluate(() => { b.data = undefined; list.append(list.lastElementChild); });
+  await settle(page);
+  assert.deepEqual(await children(),[false,false]);
+});
+
 test('延迟挂载的操作栏补上样式，移出评论区的组件不再处理', async t => {
   const page = await setupComments(t);
   await page.click('#bl-tab-comments');
