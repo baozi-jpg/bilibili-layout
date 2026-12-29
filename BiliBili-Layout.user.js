@@ -209,6 +209,8 @@ body[data-bl-active] #app { min-width:0 !important }
     display:flex; flex-direction:column; min-height:0; box-sizing:border-box; height:auto !important;
   }
   & [data-bl-side] > .action-list-container { order:-6 }
+  /* 原生播单会从零高度过渡，避免在动画第一帧按几像素的列表高度定位。 */
+  & [data-bl-side] > .action-list-container .action-list-body { transition:none !important }
   & [data-bl-side] > .action-list-container[data-bl-open] { flex:1 1 0 !important; overflow:hidden }
   & [data-bl-side] > .video-pod:is([data-bl-open],:has(.video-pod__slide.popup-visible)) { max-height:50% !important; overflow:hidden }
   & [data-bl-open] :is(.action-list-body,.action-list-body-bottom,.action-list) {
@@ -271,7 +273,7 @@ body[data-bl-active] #app { min-width:0 !important }
     height:auto !important; max-height:none !important; overflow:visible; width:100%; margin:0;
   }
   & .bl-tabs {
-    display:flex; flex:none; background:var(--soft); border:1px solid var(--line);
+    order:-1; display:flex; flex:none; background:var(--soft); border:1px solid var(--line);
     border-radius:13px 13px 0 0; overflow:hidden;
   }
   & [data-bl-side]:has(> .action-list-container[data-bl-open]) .bl-tabs { border-radius:13px }
@@ -284,7 +286,7 @@ body[data-bl-active] #app { min-width:0 !important }
   & .bl-tab[aria-selected=true] { color:var(--ink); font-weight:600; border-color:var(--accent); background:var(--paper) }
   & .bl-tab:focus-visible { outline:2px solid var(--accent); outline-offset:-3px }
   & .bl-panel {
-    overflow:auto; overscroll-behavior:contain; flex:1; min-height:0; padding:14px;
+    order:-1; overflow:auto; overscroll-behavior:contain; flex:1; min-height:0; padding:14px;
     background:var(--paper); border:1px solid var(--line); border-top:none; border-radius:0 0 13px 13px;
     scrollbar-width:thin; overflow-wrap:anywhere;
   }
@@ -307,7 +309,7 @@ body[data-bl-active] #app { min-width:0 !important }
   &:not([data-bl-comments]) [data-bl-left] > #commentapp {
     position:fixed !important; inset:0 auto auto 0; translate:none;
     width:min(var(--bl-side,320px),100vw) !important; height:1px !important; padding:0;
-    overflow-x:hidden; scrollbar-width:none; visibility:hidden; pointer-events:none;
+    overflow-x:hidden; scrollbar-width:none; visibility:hidden; opacity:0; pointer-events:none;
   }
   & [data-bl-left] > .bili-comments-bottom-fixed-wrapper { display:none !important }
   & .fixed-sidenav-storage { right:0 !important; bottom:4px !important; top:auto !important }
@@ -317,16 +319,19 @@ body[data-bl-active] #app { min-width:0 !important }
     display:flex !important; position:absolute; inset:0; visibility:hidden; pointer-events:none;
   }
   & #bl-panel-dm #danmukuBox { overflow:auto; overscroll-behavior:contain; flex:1; z-index:0 !important }
-  & .bl-send-slot { flex:none; height:72px }
+  & .bl-send-slot { flex:none; height:var(--bl-send-height,72px); margin-bottom:8px }
   & .bpx-player-sending-area {
     display:none !important; position:fixed !important; z-index:10; height:auto !important;
     inset:var(--bl-y) auto auto var(--bl-x) !important; width:var(--bl-send-width) !important;
   }
-  &:is([data-bl-show-send],[data-bl-comments]) [data-bl-left] { z-index:3 !important }
+  & [data-bl-left] { z-index:auto !important }
+  &[data-bl-comments] [data-bl-left] > #commentapp { z-index:3 !important }
+  &[data-bl-show-send] #playerWrap:has([data-screen="normal"]) { z-index:3 !important }
   &[data-bl-show-send] .bpx-player-sending-area { display:block !important }
   & .bpx-player-sending-area .bpx-player-dm-setting-wrap {
-    inset:90% auto auto -41px !important; margin:0 !important;
-    transform:none !important; max-width:calc(100vw - 50px);
+    inset:90% auto auto -41px !important;
+    translate:clamp(12px - var(--bl-x), 0px, 100vw - var(--bl-x) - 100% - 12px);
+    margin:0 !important; transform:none !important; max-width:calc(100vw - 24px);
   }
   & .bpx-player-sending-area .bpx-player-dm-setting-box { top:0 !important; bottom:auto !important }
   & .bpx-player-sending-bar { padding:0; width:100%; height:auto; flex-direction:column; align-items:start; gap:8px }
@@ -455,13 +460,18 @@ body[data-bl-active] .video-tool-more-dropdown {
       moves.delete(el);
     }
     function pruneMoves() {
-      for (const [el, entry] of moves) {
-        if (el.parentNode === entry.parent) {
-          if (entry.anchor.isConnected && el.isConnected) continue;
-          if (!entry.anchor.isConnected) el.remove();
+      let pruned;
+      do {
+        pruned = false;
+        for (const [el, entry] of moves) {
+          if (el.parentNode === entry.parent) {
+            if (entry.anchor.isConnected && el.isConnected) continue;
+            if (!entry.anchor.isConnected) el.remove();
+          }
+          restore(el, entry);
+          pruned = true;
         }
-        restore(el, entry);
-      }
+      } while (pruned);
     }
     function intact() {
       for (const el of owned) {
@@ -490,13 +500,18 @@ body[data-bl-active] .video-tool-more-dropdown {
     let visibleScroller, replyTarget, commentApp;
     // 右栏可能先被站点移除，等到 destroy 时再读取已断开的面板只能得到 0。
     function saveVisibleScroll() {
-      if (visibleScroller?.isConnected) savedScroll.set(visibleTab, visibleScroller.scrollTop);
+      if (visibleScroller?.isConnected && visibleScroller.clientHeight) savedScroll.set(visibleTab, visibleScroller.scrollTop);
     }
     function stopTrackingScroll() {
       visibleScroller?.removeEventListener('scroll', saveVisibleScroll);
       visibleScroller = null;
     }
+    // 只在列表或当前行还没有高度时等待，定位后不再跟随尺寸变化。
+    const pendingReveal = new ResizeObserver(([entry]) => {
+      if (entry.target.getBoundingClientRect().height) revealActive();
+    });
     function revealActive() {
+      pendingReveal.disconnect();
       let scroller, active;
       if (open === 'pod') {
         scroller = pod?.querySelector('.video-pod__body');
@@ -511,6 +526,11 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (scroller && active && active !== lastVisible) {
         const box = scroller.getBoundingClientRect();
         const item = active.getBoundingClientRect();
+        if (!box.height || !item.height) {
+          pendingReveal.observe(!box.height ? scroller : active);
+          lastVisible = null;
+          return;
+        }
         const delta = item.top + item.height / 2 - (box.top + box.height / 2);
         // B 站的长合集默认平滑滚动，展开时直接定位，不让动画追赶当前集。
         scroller.scrollBy({top:delta, behavior:'instant'});
@@ -544,18 +564,19 @@ body[data-bl-active] .video-tool-more-dropdown {
         commentApp.inert = panels.comments.hidden;
         // 换视频后隐藏评论区时清零旧滚动位置，避免沿用上一条视频的偏移。
         if (panels.comments.hidden && !replyTarget && !savedScroll.has('comments') && commentApp.scrollTop) {
-          commentApp.scrollTop = 0;
+          commentApp.scrollTo({top:0, behavior:'instant'});
         }
       }
       sub.hidden = !parts;
       next.hidden = !queue || !!open || !next.textContent;
+      updateSize();
       revealActive();
       alignWidgets();
       // 隐藏或退出双栏会丢失容器滚动位置，同一视频按标签恢复，换视频后首次显示再归零。
       if (scroller && scroller !== visibleScroller) {
         // 首次进入指定回复时让站点负责定位。
         if (nextVisible !== 'comments' || !replyTarget || savedScroll.has(nextVisible)) {
-          scroller.scrollTop = savedScroll.get(nextVisible) ?? 0;
+          scroller.scrollTo({top:savedScroll.get(nextVisible) ?? 0, behavior:'instant'});
         }
         scroller.addEventListener('scroll', saveVisibleScroll);
       }
@@ -624,13 +645,21 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
       alignSendingBar();
     }
+    let sendingArea;
     function alignSendingBar() {
       root.toggleAttribute('data-bl-show-send', !panels.dm.hidden);
       if (panels.dm.hidden) return;
+      if (!sendingArea?.isConnected) {
+        if (sendingArea) geometry.unobserve(sendingArea);
+        sendingArea = player.querySelector('.bpx-player-sending-area');
+        if (sendingArea) geometry.observe(sendingArea);
+      }
       const {left,top,width} = slot.getBoundingClientRect();
       setProp('--bl-x',left + 'px');
       setProp('--bl-y',top + 'px');
       setProp('--bl-send-width',width + 'px');
+      const sendHeight = Math.ceil(sendingArea?.getBoundingClientRect().height || 0);
+      if (sendHeight) setProp('--bl-send-height', sendHeight + 'px');
     }
     let scrollFrame = 0;
     function scheduleSendingBar() {
@@ -641,7 +670,6 @@ body[data-bl-active] .video-tool-more-dropdown {
       });
     }
     const geometry = new ResizeObserver(alignWidgets);
-    geometry.observe(slot);
     geometry.observe(left);
     geometry.observe(panels.comments);
     geometry.observe(panels.dm);
@@ -653,6 +681,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       btn.setAttribute('aria-label','展开或收起' + label);
       on(btn,'click', e => {
         e.stopPropagation();
+        if (currentItem !== itemKey()) sync();
         open = open === key ? '' : key;
         if (key === 'pod' && !queue) manualPod = open === 'pod';
         if (queue) manualQueue = open;
@@ -756,8 +785,10 @@ body[data-bl-active] .video-tool-more-dropdown {
       const count = button?.matches('.not-follow') &&
         button.querySelector('.follow-btn-inner')?.textContent.match(/[\d.]+[万亿]?/u)?.[0];
       const fans = detail.querySelector('.bl-fans');
-      if (!count) fans?.remove();
-      else setText(fans || add(detail,'bl-fans'),count + ' 粉丝');
+      if (!count) {
+        fans?.remove();
+        if (fans) owned.delete(fans);
+      } else setText(fans || add(detail,'bl-fans'),count + ' 粉丝');
     }
     function syncToolbar() {
       const toolbar = find('.video-toolbar-container');
@@ -808,7 +839,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       expandedHeaders.add(dmHeader);
       if (dmHeader.closest('.bui-collapse-wrap-folded')) dmHeader.click();
     }
-    function resize() {
+    function updateSize() {
       const w = document.documentElement.clientWidth;
       const h = innerHeight - Math.max(0,root.getBoundingClientRect().top + scrollY) - 24;
       const gap = Math.round(Math.min(22, w * .011));
@@ -822,6 +853,9 @@ body[data-bl-active] .video-tool-more-dropdown {
       setProp('--bl-gap', gap + 'px');
       setProp('--bl-side', sidebar + 'px');
       setProp('--bl-height',Math.max(430,h) + 'px');
+    }
+    function resize() {
+      updateSize();
       alignWidgets();
     }
     // 评论区的每层 Shadow DOM 都有独立的变更边界。首次展开时扫描已有楼层，
@@ -873,21 +907,32 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (node.matches?.(commentSelector)) visitComment(node);
       for (const host of node.querySelectorAll(commentSelector)) visitComment(host);
     }
+    function resetComments() {
+      if (commentFrame) {
+        cancelAnimationFrame(commentFrame);
+        commentFrame = 0;
+      }
+      commentObserver.disconnect();
+      dirtyComments.clear();
+      pendingComments.clear();
+      activeComments = undefined;
+      activeHeader = undefined;
+      watchingThreads = false;
+    }
     function syncComments(retry = false) {
       const comments = find('#commentapp bili-comments')?.shadowRoot;
       if (comments !== activeComments) {
-        commentObserver.disconnect();
-        dirtyComments.clear();
-        pendingComments.clear();
+        resetComments();
         activeComments = comments;
-        activeHeader = undefined;
-        watchingThreads = false;
         if (comments) commentObserver.observe(comments,{subtree:true,childList:true});
       }
       const header = comments?.querySelector('bili-comments-header-renderer');
       if (header?.shadowRoot !== activeHeader) {
         activeHeader = header?.shadowRoot;
-        if (activeHeader) commentObserver.observe(activeHeader,{subtree:true,childList:true,characterData:true});
+        if (activeHeader) {
+          styleComment(header);
+          commentObserver.observe(activeHeader,{subtree:true,childList:true,characterData:true});
+        }
       }
       const count = activeHeader?.querySelector('#count')?.textContent.trim();
       const n = Number(count);
@@ -932,6 +977,7 @@ body[data-bl-active] .video-tool-more-dropdown {
           stopTrackingScroll();
           savedScroll.clear();
           expandedHeaders = new WeakSet();
+          resetComments();
         }
       } else if (currentPart !== part) {
         pinnedTab = tab;
@@ -956,13 +1002,16 @@ body[data-bl-active] .video-tool-more-dropdown {
       move(find('#bgm-entry'),extras);
       move(find('.video-resource-list'),extras);
       move(find('#danmukuBox'),panels.dm);
-      move(find('.rcmd-tab,.recommend-list-container'),panels.videos);
+      move(find('.rcmd-tab') || find('.recommend-list-container,.recommend-list-v1'),panels.videos);
       move(find('.video-pod-above-modules'),panels.videos);
       syncToolbar();
       syncQueues();
     }
+    const styleObserver = new MutationObserver(() => {
+      if (!root.style.getPropertyValue('--bl-width')) resize();
+    });
     on(window,'resize',resize);
-    resize();
+    styleObserver.observe(root, {attributeFilter:['style']});
     return {
       root, player, left, side, sync, syncComments, intact,
       // 仅跳过仍在预期位置的节点。原生回调同步产生的其他变化仍需处理。
@@ -978,15 +1027,14 @@ body[data-bl-active] .video-tool-more-dropdown {
       destroy() {
         saveVisibleScroll();
         stopTrackingScroll();
-        if (commentFrame) cancelAnimationFrame(commentFrame);
         if (scrollFrame) cancelAnimationFrame(scrollFrame);
         events.abort();
+        styleObserver.disconnect();
         geometry.disconnect();
+        pendingReveal.disconnect();
         infoObserver.disconnect();
         listObserver.disconnect();
-        commentObserver.disconnect();
-        dirtyComments.clear();
-        pendingComments.clear();
+        resetComments();
         followObserver.disconnect();
         chargeObserver.disconnect();
         dmObserver.disconnect();
