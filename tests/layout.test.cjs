@@ -1456,7 +1456,8 @@ test('弹幕发送栏同步实际高度到占位槽，窄右栏下设置弹窗�
   await page.evaluate(() => {
     const send = document.querySelector('.bpx-player-sending-area');
     send.innerHTML = '<div style="height:104px">发送栏内容</div>' +
-      '<div class="bpx-player-dm-setting-wrap" style="position:absolute;width:360px;height:120px">弹幕设置</div>';
+      '<div class="bpx-player-dm-setting" style="position:relative;margin-left:36px">' +
+      '<div class="bpx-player-dm-setting-wrap" style="position:absolute;width:400px;height:120px">弹幕设置</div></div>';
   });
   await page.click('#bl-tab-dm');
   await settle(page);
@@ -1469,16 +1470,51 @@ test('弹幕发送栏同步实际高度到占位槽，窄右栏下设置弹窗�
   assert.ok(state.wrapRight <= state.viewportWidth + 1);
 });
 
-test('zero-height 列表不锁死定位、零高度滚动容器不覆盖位置，导航未同步前折叠按钮仍生效', async t => {
+test('弹幕发送栏打开后内容自行变高，列表随之下移', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-dm');
+  await settle(page);
+  await page.locator('.bpx-player-sending-area').evaluate(el => { el.style.minHeight = '126px'; });
+  await settle(page);
+  const gap = await page.evaluate(() => document.querySelector('#danmukuBox').getBoundingClientRect().top -
+    document.querySelector('.bpx-player-sending-area').getBoundingClientRect().bottom);
+  assert.equal(gap, 8);
+});
+
+test('展开时列表尚不可见，显示后自动定位一次，之后不抢回滚动位置', async t => {
   const page = await setup(t, pod, 'video/BV1/');
   await page.locator('.video-pod__body').evaluate(el => { el.style.display = 'none'; });
   await page.click('.bl-fold');
+  await settle(page);
   await page.locator('.video-pod__body').evaluate(el => { el.style.display = ''; });
-  await page.click('.bl-fold');
-  await page.click('.bl-fold');
+  await settle(page);
   const podBody = page.locator('.video-pod__body');
   assert.ok(await podBody.evaluate(el => el.scrollTop > 0));
+  await podBody.evaluate(el => { el.scrollTop = 100; el.style.setProperty('max-height','180px','important'); });
+  await settle(page);
+  assert.equal(await podBody.evaluate(el => el.scrollTop), 100);
+});
 
+test('当前行有宽度但高度暂为零时等待一次，不循环触发布局', async t => {
+  const page = await setup(t);
+  const item = page.locator('.video-pod__body .active');
+  await item.evaluate(el => {
+    el.style.height = '0';
+    window.resizeErrors = [];
+    window.addEventListener('error', e => {
+      if (e.message.includes('ResizeObserver')) window.resizeErrors.push(e.message);
+    });
+  });
+  await page.click('.bl-fold');
+  await settle(page);
+  await item.evaluate(el => { el.style.height = ''; });
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => window.resizeErrors), []);
+  assert.ok(await page.locator('.video-pod__body').evaluate(el => el.scrollTop > 0));
+});
+
+test('零高度滚动容器不覆盖位置，导航未同步前折叠按钮仍生效', async t => {
+  const page = await setup(t);
   await page.locator('.basic-desc-info').evaluate(el => {
     el.insertAdjacentHTML('beforeend', '<div style="height:2400px">长简介</div>');
   });
@@ -1497,4 +1533,20 @@ test('zero-height 列表不锁死定位、零高度滚动容器不覆盖位置�
   });
   await settle(page);
   assert.equal(await page.isVisible('.video-pod__body'), true);
+});
+
+test('站点开启平滑滚动时，恢复评论位置立即完成，不干扰紧接着的滚动', async t => {
+  const page = await setup(t);
+  await page.click('#bl-tab-comments');
+  await page.locator('#commentapp').evaluate(el => {
+    el.insertAdjacentHTML('beforeend', '<div style="height:2600px"></div>');
+    el.style.scrollBehavior = 'smooth';
+    el.scrollTo({top:600, behavior:'instant'});
+  });
+  await screen(page, 'wide');
+  await screen(page, 'normal');
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 600);
+  await page.locator('#commentapp').evaluate(el => el.scrollTo({top:200, behavior:'instant'}));
+  await settle(page);
+  assert.equal(await page.locator('#commentapp').evaluate(el => el.scrollTop), 200);
 });

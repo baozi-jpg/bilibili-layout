@@ -327,7 +327,8 @@ body[data-bl-active] #app { min-width:0 !important }
   &[data-bl-show-send] #playerWrap:has([data-screen="normal"]) { z-index:3 !important }
   &[data-bl-show-send] .bpx-player-sending-area { display:block !important }
   & .bpx-player-sending-area .bpx-player-dm-setting-wrap {
-    inset:90% auto auto calc(-41px + max(12px - var(--bl-x,0px), min(0px, 100vw - var(--bl-x,0px) - 372px))) !important;
+    inset:90% auto auto -41px !important;
+    translate:clamp(12px - var(--bl-x), 0px, 100vw - var(--bl-x) - 100% - 12px);
     margin:0 !important; transform:none !important; max-width:calc(100vw - 24px);
   }
   & .bpx-player-sending-area .bpx-player-dm-setting-box { top:0 !important; bottom:auto !important }
@@ -503,7 +504,12 @@ body[data-bl-active] .video-tool-more-dropdown {
       visibleScroller?.removeEventListener('scroll', saveVisibleScroll);
       visibleScroller = null;
     }
+    // 只在列表或当前行还没有高度时等待，定位后不再跟随尺寸变化。
+    const pendingReveal = new ResizeObserver(([entry]) => {
+      if (entry.target.getBoundingClientRect().height) revealActive();
+    });
     function revealActive() {
+      pendingReveal.disconnect();
       let scroller, active;
       if (open === 'pod') {
         scroller = pod?.querySelector('.video-pod__body');
@@ -519,6 +525,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         const box = scroller.getBoundingClientRect();
         const item = active.getBoundingClientRect();
         if (!box.height || !item.height) {
+          pendingReveal.observe(!box.height ? scroller : active);
           lastVisible = null;
           return;
         }
@@ -555,7 +562,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         commentApp.inert = panels.comments.hidden;
         // 换视频后隐藏评论区时清零旧滚动位置，避免沿用上一条视频的偏移。
         if (panels.comments.hidden && !replyTarget && !savedScroll.has('comments') && commentApp.scrollTop) {
-          commentApp.scrollTop = 0;
+          commentApp.scrollTo({top:0, behavior:'instant'});
         }
       }
       sub.hidden = !parts;
@@ -567,7 +574,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (scroller && scroller !== visibleScroller) {
         // 首次进入指定回复时让站点负责定位。
         if (nextVisible !== 'comments' || !replyTarget || savedScroll.has(nextVisible)) {
-          scroller.scrollTop = savedScroll.get(nextVisible) ?? 0;
+          scroller.scrollTo({top:savedScroll.get(nextVisible) ?? 0, behavior:'instant'});
         }
         scroller.addEventListener('scroll', saveVisibleScroll);
       }
@@ -636,14 +643,20 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
       alignSendingBar();
     }
+    let sendingArea;
     function alignSendingBar() {
       root.toggleAttribute('data-bl-show-send', !panels.dm.hidden);
       if (panels.dm.hidden) return;
+      if (!sendingArea?.isConnected) {
+        if (sendingArea) geometry.unobserve(sendingArea);
+        sendingArea = player.querySelector('.bpx-player-sending-area');
+        if (sendingArea) geometry.observe(sendingArea);
+      }
       const {left,top,width} = slot.getBoundingClientRect();
       setProp('--bl-x',left + 'px');
       setProp('--bl-y',top + 'px');
       setProp('--bl-send-width',width + 'px');
-      const sendHeight = Math.ceil(player.querySelector('.bpx-player-sending-area')?.getBoundingClientRect().height || 0);
+      const sendHeight = Math.ceil(sendingArea?.getBoundingClientRect().height || 0);
       if (sendHeight) setProp('--bl-send-height', sendHeight + 'px');
     }
     let scrollFrame = 0;
@@ -655,7 +668,6 @@ body[data-bl-active] .video-tool-more-dropdown {
       });
     }
     const geometry = new ResizeObserver(alignWidgets);
-    geometry.observe(slot);
     geometry.observe(left);
     geometry.observe(panels.comments);
     geometry.observe(panels.dm);
@@ -997,7 +1009,6 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (!root.style.getPropertyValue('--bl-width')) resize();
     });
     on(window,'resize',resize);
-    updateSize();
     styleObserver.observe(root, {attributeFilter:['style']});
     return {
       root, player, left, side, sync, syncComments, intact,
@@ -1018,6 +1029,7 @@ body[data-bl-active] .video-tool-more-dropdown {
         events.abort();
         styleObserver.disconnect();
         geometry.disconnect();
+        pendingReveal.disconnect();
         infoObserver.disconnect();
         listObserver.disconnect();
         resetComments();
