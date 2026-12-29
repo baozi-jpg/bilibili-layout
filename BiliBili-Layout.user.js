@@ -209,6 +209,8 @@ body[data-bl-active] #app { min-width:0 !important }
     display:flex; flex-direction:column; min-height:0; box-sizing:border-box; height:auto !important;
   }
   & [data-bl-side] > .action-list-container { order:-6 }
+  /* 原生播单会从零高度过渡，避免在动画第一帧按几像素的列表高度定位。 */
+  & [data-bl-side] > .action-list-container .action-list-body { transition:none !important }
   & [data-bl-side] > .action-list-container[data-bl-open] { flex:1 1 0 !important; overflow:hidden }
   & [data-bl-side] > .video-pod:is([data-bl-open],:has(.video-pod__slide.popup-visible)) { max-height:50% !important; overflow:hidden }
   & [data-bl-open] :is(.action-list-body,.action-list-body-bottom,.action-list) {

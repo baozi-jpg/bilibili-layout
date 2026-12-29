@@ -1495,6 +1495,25 @@ test('展开时列表尚不可见，显示后自动定位一次，之后不抢�
   assert.equal(await podBody.evaluate(el => el.scrollTop), 100);
 });
 
+test('原生播单带伸展动画时，首屏按最终高度定位，退出后恢复动画', async t => {
+  const rows = '<div class="action-list-item-wrap" style="height:800px"></div>';
+  const page = await fixture(t, queue.replace('<div class="action-list">', '$&' + rows)
+    .replace('<div class="action-list-item-wrap"><div class="main">', rows + '$&'), 'list/1?bvid=BV1');
+  await page.addStyleTag({ content: '.action-list-body { flex:0 1 0; transition:all 0.3s }' });
+  await settle(page);
+  await loadScript(page);
+  await page.waitForSelector('.bl-tabs');
+  await settle(page);
+  const list = page.locator('.action-list');
+  assert.ok(await list.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const row = el.querySelector('.multip-list-item-active').closest('.action-list-item-wrap').getBoundingClientRect();
+    return box.height > 400 && row.top >= box.top && row.bottom <= box.bottom;
+  }));
+  await screen(page, 'wide');
+  assert.equal(await page.locator('.action-list-body').evaluate(el => getComputedStyle(el).transitionDuration), '0.3s');
+});
+
 test('当前行有宽度但高度暂为零时等待一次，不循环触发布局', async t => {
   const page = await setup(t);
   const item = page.locator('.video-pod__body .active');
