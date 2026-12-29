@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliBili Layout · 双栏播放页
 // @namespace    local.bilibili.layout
-// @version      1.0.12
+// @version      1.0.13
 // @author       baozi-jpg
 // @license      MIT
 // @homepageURL  https://github.com/baozi-jpg/bilibili-layout
@@ -269,6 +269,8 @@ body[data-bl-active] #app { min-width:0 !important }
     margin:0 0 10px !important; padding:0 10px; background:var(--soft); border-radius:12px;
   }
   & [data-bl-parts] .action-list-body :is(.action-list-body-top,.split-line,.loading,.action-list-item-wrap:not(:has(.multip-list-item-active)),.multip-list-item-inner > .main) { display:none !important }
+  /* 跨行拖选可能触发原生卡片折叠。仅在独立选集展开时覆盖其内联隐藏样式。 */
+  & [data-bl-parts] .action-list-body .multip-list:has(.multip-list-item-active) { display:block !important }
   & [data-bl-parts] .action-list-body :is(.action-list-body-bottom,.action-list,.action-list-inner,.multip-list) {
     height:auto !important; max-height:none !important; overflow:visible; width:100%; margin:0;
   }
