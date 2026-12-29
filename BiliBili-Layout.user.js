@@ -304,6 +304,9 @@ body[data-bl-active] #app { min-width:0 !important }
     width:var(--bl-comments-width) !important; height:var(--bl-comments-height) !important;
     min-height:0; margin:0 !important; padding:14px; box-sizing:border-box;
     overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    container:bl-comments / inline-size;
+    --bl-indent:48px; --bl-branch:color-mix(in srgb,var(--ink) 15%,transparent);
+    --bl-guide:1px solid var(--bl-branch);
   }
   /* 隐藏时保留布局以触发原生 <bili-comments> 懒加载，避免打开或切换视频后不显示评论数。 */
   &:not([data-bl-comments]) [data-bl-left] > #commentapp {
@@ -383,11 +386,86 @@ body[data-bl-active] .video-tool-more-dropdown {
     & > div { padding:0 !important; border:none !important }
   }
 }
-:host-context([data-bl-comments]):host(bili-comment-action-buttons-renderer) {
-  flex-wrap:wrap; column-gap:10px;
-  & #pubdate { flex-basis:100%; word-break:keep-all; overflow-wrap:normal; text-wrap:balance }
+/* 头像 36 / 24，主干在大头像中心。线段随原生楼层增高，不读取节点坐标。 */
+:host-context([data-bl-layout]):host(bili-comment-thread-renderer) {
+  & #div { margin-left:var(--bl-indent) }
+  & #comment:has(+ #replies > [data-bl-replies]) {
+    display:block; position:relative;
+    &::after {
+      content:''; position:absolute; pointer-events:none;
+      left:18px; top:56px; bottom:0; border-left:var(--bl-guide);
+    }
+  }
+}
+:host-context([data-bl-layout]):host(bili-comment-renderer) {
+  & #body {
+    padding:16px 0 0 var(--bl-indent);
+    --bili-comments-font-size-content:15px; --bili-comments-line-height-content:23px;
+  }
+  & #user-avatar { left:0; top:16px; transform-origin:left top; transform:scale(.75) }
+  & #header { margin-bottom:1px }
+  & #ornament { top:9px; transform:scale(.8); transform-origin:right top }
+  & #header:has(#ornament) { padding-right:70px }
+  & #header > bili-comment-user-info { position:relative; z-index:1 }
+}
+:host-context([data-bl-layout]):host(bili-comment-replies-renderer) {
+  & #expander { margin-top:0; padding-left:var(--bl-indent) }
+  & #expander-footer { padding-top:4px }
+  & #pagination, & #pagination-body { flex-wrap:wrap; row-gap:4px }
+  & #pagination-foot { margin-left:auto }
+  @container bl-comments (max-width:444px) {
+    & #pagination-body { order:1; flex-basis:100%; column-gap:5px }
+    & #pagination-body bili-text-button { margin-left:0; white-space:nowrap }
+  }
+  @container bl-comments (max-width:310px) {
+    & #pagination { margin-left:calc(18px - var(--bl-indent)) }
+  }
+  & #expander-contents > bili-comment-reply-renderer {
+    display:block; position:relative;
+    &::before, &::after {
+      content:''; position:absolute; left:calc(18px - var(--bl-indent)); top:0;
+      border-left:var(--bl-guide); pointer-events:none;
+    }
+    &::before { width:23px; height:20px; border-bottom:var(--bl-guide); border-bottom-left-radius:12px }
+    &::after { bottom:0 }
+    &:last-of-type::after { display:none }
+    /* 扣除面板内边距及滚动条，约 420px 宽的侧栏才显示第二级。 */
+    @container bl-comments (min-width:390px) {
+      &:not(:has(~ bili-comment-reply-renderer:not([data-bl-child])))::after { display:none }
+      &:has(+ [data-bl-child]) {
+        background:linear-gradient(var(--bl-branch),var(--bl-branch)) 12px var(--bl-start,36px) /
+          1px calc(100% - var(--bl-start,36px)) no-repeat;
+      }
+      &[data-bl-child] {
+        --bl-start:0px; padding-left:36px;
+        &::before { left:12px; width:17px }
+      }
+    }
+  }
+}
+:host-context([data-bl-layout]):host(bili-comment-reply-renderer) {
+  & #body { padding:8px 0 6px 34px }
+  & #user-avatar { top:8px; left:0 }
+  & #main > bili-comment-user-info { display:block }
+  & #main > bili-rich-text { font-size:14px; line-height:22px }
+  & #footer { padding-right:0 }
+}
+:host-context([data-bl-layout]):host(bili-comment-user-info) {
+  --bili-comment-user-info-name-color:color-mix(in srgb,var(--ink) 70%,var(--muted));
+  & #info { max-width:100%; flex-wrap:wrap; min-height:24px }
+  & #user-name { font-size:13px; font-weight:600; overflow-wrap:anywhere }
+  & #user-level { height:24px; display:flex; align-items:center }
+}
+:host-context([data-bl-layout]):host(bili-comment-action-buttons-renderer) {
+  flex-wrap:wrap; column-gap:10px; font-size:12px;
+  & #pubdate { flex-basis:100%; word-break:keep-all; overflow-wrap:anywhere; text-wrap:balance }
   & :is(#like,#dislike,#reply) { margin-left:0; white-space:nowrap }
   & #more { margin-right:0 }
+  @container bl-comments (min-width:390px) {
+    flex-wrap:nowrap;
+    & #pubdate { flex-basis:auto; margin-right:auto }
+    & #more { margin-left:0; flex-shrink:0 }
+  }
 }
 `);
   function styleComment(el) {
@@ -861,9 +939,13 @@ body[data-bl-active] .video-tool-more-dropdown {
     // 评论区的每层 Shadow DOM 都有独立的变更边界。首次展开时扫描已有楼层，
     // 此后只处理新增子树，保留对主评和回复的监听以覆盖操作栏单独重建的情况。
     const actionsTag = 'bili-comment-action-buttons-renderer';
-    const commentSelector = 'bili-comment-thread-renderer,bili-comment-renderer,' +
-      'bili-comment-replies-renderer,bili-comment-reply-renderer,' + actionsTag;
+    const repliesTag = 'bili-comment-replies-renderer';
+    const replyTag = 'bili-comment-reply-renderer';
+    const userTag = 'bili-comment-user-info';
+    const commentSelector = ['bili-comment-thread-renderer','bili-comment-renderer',
+      repliesTag,replyTag,userTag,actionsTag].join(',');
     const dirtyComments = new Set();
+    const dirtyReplies = new Set();
     const pendingComments = new Set();
     let activeComments, activeHeader, watchingThreads = false, commentFrame = 0;
     const commentObserver = new MutationObserver(records => {
@@ -874,11 +956,13 @@ body[data-bl-active] .video-tool-more-dropdown {
         // 计数头可以被整个移除，也可能只改动文本节点。
         if (scope === activeComments || scope === activeHeader) changed = true;
         if (!watchingThreads || scope === activeHeader) continue;
+        if (scope.host?.localName === repliesTag) dirtyReplies.add(scope.host);
+        if (scope.host?.localName === replyTag) dirtyReplies.add(scope.host.getRootNode().host);
         for (const node of record.addedNodes) {
           if (node.nodeType === 1) dirtyComments.add(node);
         }
       }
-      if ((changed || dirtyComments.size) && !commentFrame) {
+      if ((changed || dirtyComments.size || dirtyReplies.size) && !commentFrame) {
         commentFrame = requestAnimationFrame(() => {
           commentFrame = 0;
           syncComments();
@@ -896,9 +980,10 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (!shadow) {
         // attachShadow 本身不会产生子节点变更，只重试尚未挂载的组件。
         pendingComments.add(host);
-      } else if (host.localName === actionsTag) {
-        styleComment(host);
       } else {
+        styleComment(host);
+        if (host.localName === actionsTag || host.localName === userTag) return;
+        if (host.localName === repliesTag) dirtyReplies.add(host);
         commentObserver.observe(shadow,{subtree:true,childList:true});
         scanComments(shadow);
       }
@@ -907,6 +992,18 @@ body[data-bl-active] .video-tool-more-dropdown {
       if (node.matches?.(commentSelector)) visitComment(node);
       for (const host of node.querySelectorAll(commentSelector)) visitComment(host);
     }
+    // 楼中楼是平铺的。仅缩进紧跟父项的一组回复，跨页、乱序或拿不到 ID 时保留原顺序和 @。
+    function linkReplies(host) {
+      const rows = host.shadowRoot.querySelectorAll(replyTag);
+      host.toggleAttribute('data-bl-replies', rows.length > 0);
+      let parent;
+      for (const row of rows) {
+        const data = row.data;
+        const child = !!parent && parent === data?.parent_str && parent !== data.root_str;
+        row.toggleAttribute('data-bl-child', child);
+        if (!child) parent = data?.rpid_str;
+      }
+    }
     function resetComments() {
       if (commentFrame) {
         cancelAnimationFrame(commentFrame);
@@ -914,6 +1011,7 @@ body[data-bl-active] .video-tool-more-dropdown {
       }
       commentObserver.disconnect();
       dirtyComments.clear();
+      dirtyReplies.clear();
       pendingComments.clear();
       activeComments = undefined;
       activeHeader = undefined;
@@ -958,6 +1056,10 @@ body[data-bl-active] .video-tool-more-dropdown {
           }
         }
       }
+      for (const host of dirtyReplies) {
+        if (host?.localName === repliesTag && inComments(host)) linkReplies(host);
+      }
+      dirtyReplies.clear();
     }
     function sync() {
       pruneMoves();
