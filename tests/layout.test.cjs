@@ -165,6 +165,31 @@ test('视频选集标题栏空白处可展开和收起，点击分 P 不折叠',
   assert.equal(await page.isVisible('.multip-list'), false);
 });
 
+test('跨行拖选分 P 触发原生折叠后，视频选集仍可见且能重新展开', async t => {
+  const page = await setup(t, queue, 'list/watchlater/?bvid=BV1');
+  const header = page.locator('.bl-sublist');
+  const list = page.locator('.multip-list');
+  const items = list.locator('.multip-list-item');
+  // B 站单行点击会阻止冒泡，跨行松手则由外层卡片切换列表的 v-show。
+  await list.evaluate(el => {
+    for (const row of el.children) row.onclick = e => e.stopPropagation();
+    el.parentElement.onclick = () => { el.style.display = el.style.display ? '' : 'none'; };
+  });
+  await header.click();
+  await items.first().dragTo(items.last(), {
+    sourcePosition: { x: 2, y: 8 }, targetPosition: { x: 32, y: 8 },
+  });
+  assert.equal(await list.evaluate(el => el.style.display), 'none');
+  assert.equal(await items.first().isVisible(), true);
+  await header.click();
+  assert.equal(await list.isVisible(), false);
+  await header.click();
+  assert.equal(await items.last().isVisible(), true);
+  await page.click('.action-list-header .bl-fold');
+  assert.equal(await list.isVisible(), false);
+  assert.equal(await list.evaluate(el => el.style.display), 'none');
+});
+
 test('播单切分 P 保留选集，换视频才重新展开队列', async t => {
   const page = await setup(t, queue);
   await page.click('.bl-sublist .bl-fold');
